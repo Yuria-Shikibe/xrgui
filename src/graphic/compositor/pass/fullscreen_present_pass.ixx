@@ -6,24 +6,24 @@ export module mo_yanxi.graphic.compositor.fullscreen_present_pass;
 
 import std;
 export import mo_yanxi.graphic.compositor.manager;
+export import mo_yanxi.graphic.shader_interfaces;
 import mo_yanxi.vk;
 import mo_yanxi.vk.cmd;
 
 namespace mo_yanxi::graphic::compositor{
-export
-struct alignas(16) fullscreen_present_params{
-	float exposure{1};
-	float contrast{1};
-	float gamma{1};
-	float saturation{1};
-};
+namespace present_shader = shaders::post_process_fullscreen_present_frag;
+export using fullscreen_present_layout = present_shader::bindings::params::element_layout;
+export using fullscreen_present_params = shader_builder::parameter_block<fullscreen_present_layout>;
+static_assert(present_shader::bindings::input_hdr::info.set == 0 && present_shader::bindings::params::info.set == 0);
+static_assert(present_shader::bindings::input_hdr::info.kind == resource_kind::sampled_image);
+static_assert(present_shader::bindings::params::info.kind == resource_kind::uniform_buffer);
 
 export
 struct fullscreen_present_shader_info{
 	vk::shader_module vertex_shader{};
 	vk::shader_module fragment_shader{};
-	std::string vertex_entry{"main_vert"};
-	std::string fragment_entry{"main_frag"};
+	std::string vertex_entry{shaders::post_process_fullscreen_present_vert::entry_points::main_vert::name};
+	std::string fragment_entry{present_shader::entry_points::main_frag::name};
 };
 
 export
@@ -42,7 +42,15 @@ private:
 	VkDeviceSize uniform_frame_stride_{};
 	std::uint32_t frame_count_{1};
 
-	fullscreen_present_params params_{};
+	fullscreen_present_params params_ = [] {
+		fullscreen_present_params value;
+		const auto fields = value.view();
+		fields.exposure().set(1.f);
+		fields.contrast().set(1.f);
+		fields.gamma().set(1.f);
+		fields.saturation().set(1.f);
+		return value;
+	}();
 
 public:
 	[[nodiscard]] fullscreen_present_stage() = default;
@@ -60,17 +68,13 @@ public:
 		}
 	}
 
-	template <typename T>
-	void set_ubo_value(T fullscreen_present_params::* mptr, const T& value){
-		auto& current = params_.*mptr;
-		if constexpr (std::equality_comparable<T>){
-			if(current == value){
-				return;
-			}
-		}
-
-		current = value;
-		write_params_to_all_frames();
+	template <class Field>
+	void set_ubo_value(Field (fullscreen_present_layout::*member)() const noexcept,
+		const typename Field::value_type value){
+		const auto field = (params_.view().*member)();
+		if(field.get() == value) return;
+		field.set(value);
+		this->write_params_to_all_frames();
 	}
 
 	[[nodiscard]] const fullscreen_present_params& params() const noexcept{
@@ -85,7 +89,7 @@ private:
 				.sampled = true,
 				.format = VK_FORMAT_R16G16B16A16_SFLOAT,
 			},
-			.access = access_flag::read,
+			.access = resource_access::read,
 			.last_used_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
 		});
 		sockets_.add(false, true, 0, resource_requirement{
@@ -95,7 +99,7 @@ private:
 				.override_initial_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 				.override_output_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 			},
-			.access = access_flag::write,
+			.access = resource_access::write,
 			.last_used_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
 		});
 	}
@@ -155,8 +159,8 @@ private:
 
 	void init_descriptor_layout(const vk::allocator_usage& allocator){
 		vk::descriptor_layout_builder builder{};
-		builder.push(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT);
-		builder.push(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT);
+		builder.push(present_shader::bindings::input_hdr::info.binding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_FRAGMENT_BIT);
+		builder.push(present_shader::bindings::params::info.binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT);
 		descriptor_layout_ = vk::descriptor_layout{
 			allocator.get_device(),
 			VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
@@ -166,7 +170,7 @@ private:
 
 	void init_uniform_buffer(const vk::allocator_usage& allocator){
 		const auto alignment = vk::get_device_requirement(allocator.get_device())->min_uniform_buffer_offset_alignment;
-		uniform_frame_stride_ = vk::align_up<VkDeviceSize>(sizeof(fullscreen_present_params), alignment);
+		uniform_frame_stride_ = vk::align_up<VkDeviceSize>(fullscreen_present_layout::size, alignment);
 		uniform_buffer_ = vk::uniform_buffer{allocator, uniform_frame_stride_ * frame_count_};
 	}
 
@@ -210,16 +214,16 @@ private:
 		for(std::uint32_t frame_slot = 0; frame_slot < frame_count_; ++frame_slot){
 			const auto input = pass.get_used_resources(frame_slot).get_in(0).as_image();
 			mapper.set_image(
-				0,
+				present_shader::bindings::input_hdr::info.binding,
 				input.handle.image_view,
 				frame_slot,
 				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 				VK_NULL_HANDLE,
 				VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
 			mapper.set_uniform_buffer(
-				1,
+				present_shader::bindings::params::info.binding,
 				uniform_buffer_.get_address() + uniform_frame_stride_ * frame_slot,
-				sizeof(fullscreen_present_params),
+				fullscreen_present_layout::size,
 				frame_slot);
 		}
 	}
@@ -231,7 +235,7 @@ private:
 
 		vk::buffer_mapper mapper{uniform_buffer_};
 		for(std::uint32_t frame_slot = 0; frame_slot < frame_count_; ++frame_slot){
-			mapper.load(params_, uniform_frame_stride_ * frame_slot);
+			mapper.load_range(params_.bytes(), uniform_frame_stride_ * frame_slot);
 		}
 	}
 };

@@ -29,6 +29,7 @@ end
 -- used for react flow redirect
 set_config("spec_mo_yanxi_utility_path", path.join(current_dir, "external/mo_yanxi_vulkan_wrapper/external/mo_yanxi_utility"))
 
+includes("modules/xmake.lua")
 includes("external/**/xmake.lua")
 
 if not is_host_project then
@@ -77,7 +78,9 @@ local function add_xrgui_target_options()
 end
 
 local function add_xrgui_core_deps()
+    add_deps("xrgui.graphic.types", {public = true})
     add_deps("mo_yanxi.utility", "mo_yanxi.vulkan_wrapper", "mo_yanxi.react_flow", {public = true})
+    add_deps("xrgui.shaders", {public = true})
 
     add_packages("msdfgen", {public = true})
     add_packages("freetype", {public = true})
@@ -205,6 +208,36 @@ local function add_xrgui_default_stack()
     end
 end
 
+target("xrgui.generate_shaders")
+    set_kind("phony")
+    set_default(false)
+    set_policy("build.fence", true)
+    on_prepare(function (target, jobgraph)
+        import("core.project.project")
+        import("private.action.build.target", {alias = "build_target"})
+        local builder = project.target("shader_builder")
+        -- This graph hook runs before the outer scheduler starts. Complete the host
+        -- tool's scan and build here; module build jobs require a finished scan.
+        build_target.run_targetjobs({builder}, {job_kind = "prepare"})
+        build_target.run_targetjobs({builder}, {job_kind = "build"})
+        local config_path = path.join(current_dir, "properties/assets_raw/shader/config.toml")
+        local generate = target:fullname() .. "/generate"
+        jobgraph:add(generate, function ()
+            os.vrunv(path.absolute(builder:targetfile()), {config_path}, {curdir = path.directory(config_path)})
+        end)
+    end, {jobgraph = true})
+target_end()
+
+target("xrgui.shaders")
+    set_kind("moduleonly")
+    set_default(false)
+    set_languages("c++23")
+    set_policy("build.c++.modules", true)
+    add_deps("mo_yanxi.shader_builder.types", {public = true})
+    add_deps("xrgui.generate_shaders", {inherit = false})
+    add_files("build/generated/shaders/xrgui.ixx", {public = true, always_added = true})
+target_end()
+
 target("xrgui.default")
     set_kind("object")
     add_xrgui_target_options()
@@ -295,18 +328,11 @@ if is_host_project then
         local cl = find_tool("cl")
         status("MSVC cl", cl ~= nil, cl and cl.program or "run from a Developer PowerShell or install latest MSVC")
 
-        local slangc = find_tool("slangc")
-        if #shader_files > 0 and slangc == nil then
-            info("slangc", "not on PATH; existing generated shaders are available")
-        else
-            status("slangc", slangc ~= nil, slangc and slangc.program or "add slangc to PATH or pass xmake xrgui.gen_slang --compiler=...")
-        end
-
         local py = find_tool("py") or find_tool("python")
-        if #shader_files > 0 and #icon_files > 0 and py == nil then
+        if #icon_files > 0 and py == nil then
             info("Python launcher", "not on PATH; existing generated shaders and icons are available")
         else
-            status("Python launcher", py ~= nil, py and py.program or "install Python 3.11+ when regenerating shader/icon assets")
+            status("Python launcher", py ~= nil, py and py.program or "install Python 3.11+ when regenerating icon assets")
         end
 
         local node = find_tool("node")
@@ -381,54 +407,22 @@ end
 task("xrgui.gen_slang")
     on_run(function ()
         import("core.base.option")
+        import("core.base.task")
+        import("core.project.project")
 
-        local builder = path.join(current_dir, "properties/build_util/slang_builder.py")
         local user_config = option.get("config")
-        local user_output = option.get("output")
-
-        local config_path
-        if user_config == "" then
-            config_path = path.join(current_dir, "properties/assets_raw/shader/config.toml")
-        else
-            config_path = path.join(os.curdir(), user_config)
-        end
-
-        local output_dir
-        if user_output == "" then
-            output_dir = path.join(current_dir, "properties/assets/shader/spv")
-        else
-            output_dir = path.join(os.curdir(), user_output)
-        end
-
-        local compiler = option.get("compiler")
-        if not compiler or compiler == "" then
-            compiler = option.get("complier")
-        end
-
-        local args = {
-            builder,
-            compiler,
-            output_dir,
-            config_path,
-            "-j",
-            "30"
-        }
-        local pass = option.get("pass")
-        if pass and pass ~= "" then
-            table.join2(args, os.argv(pass))
-        end
-
-        os.execv("py", args)
+        local config_path = user_config == ""
+            and path.join(current_dir, "properties/assets_raw/shader/config.toml")
+            or path.absolute(user_config, os.curdir())
+        task.run("build", {target = "shader_builder"})
+        local builder = project.target("shader_builder")
+        os.execv(path.absolute(builder:targetfile()), {config_path}, {curdir = path.directory(config_path)})
     end)
 
     set_menu({
-        usage = "compile Slang shaders to SPIR-V",
+        usage = "xmake xrgui.gen_slang [-f config.toml]",
         options = {
-            {'c', "compiler", "kv", "", "Path to slangc.exe"},
-            {nil, "complier", "kv", "./slang/bin/slangc.exe", "Deprecated alias for --compiler"},
-            {'o', "output", "kv", "", "SPIR-V output dir relative to project root"},
-            {'f', "config", "kv", "", "Shader build config"},
-            {'p', "pass", "kv", "", "Pass through args to the Slang builder"},
+            {'f', "config", "kv", "", "Self-contained shader TOML (default: xrgui shaders)"},
         }
     })
 task_end()

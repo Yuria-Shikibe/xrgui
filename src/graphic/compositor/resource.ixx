@@ -1,7 +1,6 @@
 module;
 
 #include <vulkan/vulkan.h>
-#include <mo_yanxi/enum_operator_gen.hpp>
 
 #if !defined(XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE)
 #include <gch/small_vector.hpp>
@@ -14,6 +13,7 @@ module;
 #endif
 
 export module mo_yanxi.graphic.compositor.resource;
+export import mo_yanxi.graphic.resource_types;
 
 import mo_yanxi.utility;
 import mo_yanxi.vk;
@@ -69,12 +69,6 @@ constexpr T get_optional_max(T l, T r, T optional_spec_value = not_specified<T>,
 #pragma region Resource
 
 export
-enum struct resource_type : unsigned{
-	unknown, image, buffer
-};
-
-
-export
 [[nodiscard]] constexpr std::string_view type_to_name(const resource_type type) noexcept{
 	const std::string_view name = ::magic_enum::enum_name(type);
 	if(name.empty()){
@@ -83,15 +77,6 @@ export
 	return name;
 }
 
-
-export
-enum struct access_flag{
-	unknown,
-	read = 1 << 0,
-	write = 1 << 1,
-};
-
-BITMASK_OPS(export, access_flag);
 
 export
 struct image_extent_spec{
@@ -258,12 +243,12 @@ struct image_requirement{
 		return get_expected_layout();
 	}
 
-	[[nodiscard]] VkAccessFlags2 get_image_access(access_flag access, const VkPipelineStageFlags2 pipelineStageFlags2) const noexcept{
+	[[nodiscard]] VkAccessFlags2 get_image_access(resource_access access, const VkPipelineStageFlags2 pipelineStageFlags2) const noexcept{
 		if(pipelineStageFlags2 & VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT){
 			switch(access){
-			case access_flag::read : return VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
-			case access_flag::write : return VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-			case access_flag::read | access_flag::write :
+			case resource_access::read : return VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+			case resource_access::write : return VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+			case resource_access::read_write :
 				return VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
 			default : return VK_ACCESS_2_NONE;
 			}
@@ -271,18 +256,18 @@ struct image_requirement{
 
 		switch(pipelineStageFlags2){
 		case VK_PIPELINE_STAGE_2_TRANSFER_BIT : switch(access){
-			case access_flag::read : return VK_ACCESS_2_TRANSFER_READ_BIT;
-			case access_flag::write : return VK_ACCESS_2_TRANSFER_WRITE_BIT;
-			case access_flag::read | access_flag::write : return VK_ACCESS_2_TRANSFER_READ_BIT |
+			case resource_access::read : return VK_ACCESS_2_TRANSFER_READ_BIT;
+			case resource_access::write : return VK_ACCESS_2_TRANSFER_WRITE_BIT;
+			case resource_access::read_write : return VK_ACCESS_2_TRANSFER_READ_BIT |
 					VK_ACCESS_2_TRANSFER_WRITE_BIT;
 			default : return VK_ACCESS_2_NONE;
 			}
 
 		default : if(!uses_storage_descriptor() && uses_sampled_descriptor()) return VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 			switch(access){
-			case access_flag::read : return VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-			case access_flag::write : return VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-			case access_flag::read | access_flag::write : return VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+			case resource_access::read : return VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+			case resource_access::write : return VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+			case resource_access::read_write : return VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
 					VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
 			default : return VK_ACCESS_2_NONE;
 			}
@@ -392,7 +377,7 @@ struct buffer_requirement{
 export
 struct resource_requirement{
 	std::variant<std::monostate, image_requirement, buffer_requirement> req{};
-	access_flag access;
+	resource_access access;
 	VkPipelineStageFlags2 last_used_stage{VK_PIPELINE_STAGE_2_NONE};
 
 	template <typename T>
@@ -415,18 +400,18 @@ struct resource_requirement{
 				const auto stages = append_stages | last_used_stage;
 				if(stages == VK_PIPELINE_STAGE_2_TRANSFER_BIT){
 					switch(access){
-					case access_flag::read : return VK_ACCESS_2_TRANSFER_READ_BIT;
-					case access_flag::write : return VK_ACCESS_2_TRANSFER_WRITE_BIT;
-					case access_flag::read | access_flag::write :
+					case resource_access::read : return VK_ACCESS_2_TRANSFER_READ_BIT;
+					case resource_access::write : return VK_ACCESS_2_TRANSFER_WRITE_BIT;
+					case resource_access::read_write :
 						return VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
 					default : return VK_ACCESS_2_NONE;
 					}
 				}
 
 				switch(access){
-				case access_flag::read : return VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-				case access_flag::write : return VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-				case access_flag::read | access_flag::write :
+				case resource_access::read : return VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+				case resource_access::write : return VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+				case resource_access::read_write :
 					return VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
 				default : return VK_ACCESS_2_NONE;
 				}

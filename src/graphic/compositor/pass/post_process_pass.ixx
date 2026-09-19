@@ -27,26 +27,26 @@ import <spirv_reflect.h>;
 
 namespace mo_yanxi::graphic::compositor{
 namespace{
-access_flag extract_descriptor_access(const SpvReflectDescriptorBinding* resource) noexcept{
-	access_flag decr{};
+resource_access extract_descriptor_access(const SpvReflectDescriptorBinding* resource) noexcept{
+	resource_access decr{};
 
 
 	const bool no_read = (resource->decoration_flags & SPV_REFLECT_DECORATION_NON_READABLE);
 	const bool no_write = (resource->decoration_flags & SPV_REFLECT_DECORATION_NON_WRITABLE);
 
 	if(!no_read && !no_write){
-		decr = access_flag::read | access_flag::write;
+		decr = resource_access::read_write;
 	} else if(no_read){
-		decr = access_flag::write;
+		decr = resource_access::write;
 	} else{
-		decr = access_flag::read;
+		decr = resource_access::read;
 	}
 	return decr;
 }
 }
 
 resource_requirement extract_image_state(const SpvReflectDescriptorBinding* resource){
-	access_flag decr = extract_descriptor_access(resource);
+	resource_access decr = extract_descriptor_access(resource);
 
 	if(resource->image.dim == SpvDim1D || resource->image.dim == SpvDim3D){
 		throw std::runtime_error("Unsupported image dimension");

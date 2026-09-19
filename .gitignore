@@ -9,3 +9,5 @@
 /properties/assets_raw/gen/
 /properties/assets_raw/shader/spv/
 /compile_commands.json
+/properties/assets/shader/spv/.shader_builder.toml
+/properties/assets/shader/spv/.shader_builder.modules.toml

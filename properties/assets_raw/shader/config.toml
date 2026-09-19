@@ -1,79 +1,91 @@
-shader_root = "./slangs"
-include_dir = ["lib/", "ui/"]
+include_directories = ["slangs/lib", "slangs/ui"]
 
-# 使用了新脚本支持的 KV 字典格式来配置全局编译选项
-[common_options]
-"-O3" = true
-"-g" = true
-"-fvk-use-gl-layout" = true
-"-fvk-use-entrypoint-name" = true
-"-emit-spirv-directly" = true
-"-floating-point-mode" = "fast"
+[build]
+spirv_directory = "../../assets/shader/spv"
+module_file = "../../../build/generated/shaders/xrgui.ixx"
+module_name = "mo_yanxi.shaders.xrgui"
+jobs = 8
+incremental = true
 
-# --- 后处理着色器 ---
-
-[[shaders]]
-file = "post_process/hdr_to_sdr.slang"
-
-[[shaders]]
-file = "post_process/fullscreen_present.vert.slang"
-
-[[shaders]]
-file = "post_process/fullscreen_present.frag.slang"
+[compiler]
+optimization = 3
+debug_info = true
+gl_layout = true
+entrypoint_names = true
+floating_point = "fast"
+spirv_method = "direct"
+profile = "spirv_1_5"
+matrix_layout = "column_major"
 
 [[shaders]]
-file = "post_process/bloom.slang"
+source = "slangs/post_process/hdr_to_sdr.slang"
+name = "post_process.hdr_to_sdr"
 
 [[shaders]]
-file = "post_process/volume_pass.slang"
+source = "slangs/post_process/fullscreen_present.vert.slang"
+name = "post_process.fullscreen_present.vert"
 
 [[shaders]]
-file = "post_process/highlight_extract.slang"
+source = "slangs/post_process/fullscreen_present.frag.slang"
+name = "post_process.fullscreen_present.frag"
 
 [[shaders]]
-file = "post_process/bloom.merge.slang"
-
-# --- UI 渲染着色器 ---
-
-[[shaders]]
-file = "ui/blit/alpha_blend.slang"
+source = "slangs/post_process/bloom.slang"
+name = "post_process.bloom"
 
 [[shaders]]
-file = "ui/blit/inverse.slang"
+source = "slangs/post_process/volume_pass.slang"
+name = "post_process.volume_pass"
 
 [[shaders]]
-file = "ui/blit/lane_merge.slang"
-alias = "ui/blit/basic"
+source = "slangs/post_process/highlight_extract.slang"
+name = "post_process.highlight_extract"
 
 [[shaders]]
-file = "ui/merge.slang"
+source = "slangs/post_process/bloom.merge.slang"
+name = "post_process.bloom.merge"
 
 [[shaders]]
-file = "ui/instruction_resolve_comp.slang"
-
-
-# [[shaders]]
-# file = "ui/instruction_resolve_comp.slang"
-# alias = "ui/gen"
-# [shaders.options]
-# "-target" = "cpp"
+source = "slangs/ui/blit/alpha_blend.slang"
+name = "ui.blit.alpha_blend"
 
 [[shaders]]
-file = "ui/draw/vert.slang"
+source = "slangs/ui/blit/inverse.slang"
+name = "ui.blit.inverse"
 
 [[shaders]]
-file = "ui/draw/frag_basic.slang"
+source = "slangs/ui/blit/lane_merge.slang"
+name = "ui.blit.basic"
 
 [[shaders]]
-file = "ui/draw/frag_outlined.slang"
+source = "slangs/ui/merge.slang"
+name = "ui.merge"
 
 [[shaders]]
-file = "ui/draw/coord_draw.slang"
+source = "slangs/ui/instruction_resolve_comp.slang"
+name = "ui.instruction_resolve_comp"
 
 [[shaders]]
-file = "ui/draw/frag_mask.slang"
+source = "slangs/ui/draw/vert.slang"
+name = "ui.draw.vert"
 
 [[shaders]]
-file = "ui/draw/frag_mask_apply.slang"
-[shaders.options]
-"-emit-spirv-via-glsl" = true
+source = "slangs/ui/draw/frag_basic.slang"
+name = "ui.draw.frag_basic"
+
+[[shaders]]
+source = "slangs/ui/draw/frag_outlined.slang"
+name = "ui.draw.frag_outlined"
+
+[[shaders]]
+source = "slangs/ui/draw/coord_draw.slang"
+name = "ui.draw.coord_draw"
+
+[[shaders]]
+source = "slangs/ui/draw/frag_mask.slang"
+name = "ui.draw.frag_mask"
+
+[[shaders]]
+source = "slangs/ui/draw/frag_mask_apply.slang"
+name = "ui.draw.frag_mask_apply"
+compiler = { spirv_method = "glsl" }

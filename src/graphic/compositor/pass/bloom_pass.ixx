@@ -6,6 +6,7 @@ export module mo_yanxi.graphic.compositor.bloom;
 
 import std;
 export import mo_yanxi.graphic.compositor.sub_pass;
+import mo_yanxi.graphic.shader_interfaces;
 import mo_yanxi.vk;
 import mo_yanxi.math.vector2;
 
@@ -24,61 +25,54 @@ namespace mo_yanxi::graphic::compositor{
 	return std::min({expected, rec, extent_max});
 }
 
-struct bloom_defines {
-	math::vector2<std::uint32_t> currentLayerExtent;
-	std::uint32_t current_layer;
-	std::uint32_t up_scaling;
-	std::uint32_t total_layer;
-	std::uint32_t target_scale;
-};
-
-struct bloom_uniform_block{
-	float scale;
-	float strength_src;
-	float strength_dst;
-
-	/**
-	 * @brief 0(Additive) - 1(Screen)
-	 */
-	float mix_factor;
-};
+namespace bloom_shader = shaders::post_process_bloom;
+using bloom_uniform_block = shader_builder::parameter_block<bloom_shader::bindings::param::element_layout>;
+using bloom_defines = shader_builder::parameter_block<bloom_shader::bindings::defines::element_layout>;
+template<class Binding>
+inline constexpr binding_info bloom_binding{Binding::info.binding, Binding::info.set};
 
 export
 struct bloom_pass final : sub_pass_stage{
 	using sub_pass_stage::sub_pass_stage;
 
 	void set_scale(const float scale){
-		if(current_param.scale != scale){
-			current_param.scale = scale;
+		const auto field = current_param.view().scale();
+		if(field.get() != scale){
+			field.set(scale);
 			write_current_param_to_all_frames();
 		}
 	}
 
 	void set_mix_factor(const float factor){
-		if(current_param.mix_factor != factor){
-			current_param.mix_factor = factor;
+		const auto field = current_param.view().mix_factor();
+		if(field.get() != factor){
+			field.set(factor);
 			write_current_param_to_all_frames();
 		}
 	}
 
 	void set_strength(const float strengthSrc = 1.f, const float strengthDst = 1.f){
-		if(current_param.strength_src != strengthSrc || current_param.strength_dst != strengthDst){
-			current_param.strength_src = strengthSrc;
-			current_param.strength_dst = strengthDst;
+		const auto source = current_param.view().strength_src();
+		const auto destination = current_param.view().strength_dst();
+		if(source.get() != strengthSrc || destination.get() != strengthDst){
+			source.set(strengthSrc);
+			destination.set(strengthDst);
 			write_current_param_to_all_frames();
 		}
 	}
 
 	void set_strength_src(const float strengthSrc = 1.f){
-		if(current_param.strength_src != strengthSrc){
-			current_param.strength_src = strengthSrc;
+		const auto field = current_param.view().strength_src();
+		if(field.get() != strengthSrc){
+			field.set(strengthSrc);
 			write_current_param_to_all_frames();
 		}
 	}
 
 	void set_strength_dst(const float strengthDst = 1.f){
-		if(current_param.strength_dst != strengthDst){
-			current_param.strength_dst = strengthDst;
+		const auto field = current_param.view().strength_dst();
+		if(field.get() != strengthDst){
+			field.set(strengthDst);
 			write_current_param_to_all_frames();
 		}
 	}
@@ -88,7 +82,15 @@ struct bloom_pass final : sub_pass_stage{
 	}
 
 private:
-	bloom_uniform_block current_param{1, 1, 1, 0.5f};
+	bloom_uniform_block current_param = [] {
+		bloom_uniform_block value;
+		const auto fields = value.view();
+		fields.scale().set(1.f);
+		fields.strength_src().set(1.f);
+		fields.strength_dst().set(1.f);
+		fields.mix_factor().set(0.5f);
+		return value;
+	}();
 
 	std::uint32_t max_mip_level_{7};
 
@@ -99,7 +101,7 @@ private:
 
 		vk::buffer_mapper mapper{uniform_buffer_};
 		for(std::uint32_t frame_slot = 0; frame_slot < this->frame_count_; ++frame_slot){
-			mapper.load(current_param, this->uniform_frame_stride_ * frame_slot);
+			mapper.load_range(current_param.bytes(), this->uniform_frame_stride_ * frame_slot);
 		}
 	}
 
@@ -137,14 +139,14 @@ private:
 		const math::u32size2 extent,
 		const std::uint32_t frame_count) override{
 		sub_pass_stage::prepare(alloc, pass, extent, frame_count);
-		if(samplers_.contains({0, 0})){
-			const auto sampler = get_sampler_at({0, 0});
-			samplers_.try_emplace(binding_info{1, 0}, sampler);
-			samplers_.try_emplace(binding_info{2, 0}, sampler);
+		if(samplers_.contains(bloom_binding<bloom_shader::bindings::input_image>)){
+			const auto sampler = get_sampler_at(bloom_binding<bloom_shader::bindings::input_image>);
+			samplers_.try_emplace(bloom_binding<bloom_shader::bindings::down_mipmap_sample>, sampler);
+			samplers_.try_emplace(bloom_binding<bloom_shader::bindings::up_mipmap_sample>, sampler);
 		}
 		vk::buffer_mapper mapper{uniform_buffer_};
 		for(std::uint32_t frame_slot = 0; frame_slot < this->frame_count_; ++frame_slot){
-			mapper.load(current_param, this->uniform_frame_stride_ * frame_slot);
+			mapper.load_range(current_param.bytes(), this->uniform_frame_stride_ * frame_slot);
 		}
 	}
 	[[nodiscard]] std::vector<sub_pass_setup> build_sub_passes(const pass_data& pass,
@@ -158,27 +160,30 @@ private:
 		setups.reserve(total_passes);
 		for(std::uint32_t i = 0; i < total_passes; ++i){
 			sub_pass_setup setup{};
-			const auto layer_info = get_current_defines(i, extent, total_mip_level);
-			if (layer_info.currentLayerExtent.x == 0 || layer_info.currentLayerExtent.y == 0) {
+			auto layer_info = get_current_defines(i, extent, total_mip_level);
+			const auto fields = layer_info.view();
+			const math::u32size2 layer_extent{fields.currentLayerExtent().at(0).get(),
+				fields.currentLayerExtent().at(1).get()};
+			if (layer_extent.x == 0 || layer_extent.y == 0) {
 				throw std::runtime_error(std::format(
 					"Bloom sub-pass {} has zero extent (extent={}x{}, mip={}/{})",
-					i, extent.x, extent.y, layer_info.current_layer, total_mip_level));
+					i, extent.x, extent.y, fields.mip_index().get(), total_mip_level));
 			}
 			setup.push_constants.resize_and_overwrite(
-				sizeof(bloom_defines),
+				layer_info.bytes().size(),
 				[&layer_info](std::byte* data, std::size_t, std::size_t requested_size) noexcept{
-					std::memcpy(data, std::addressof(layer_info), requested_size);
+					std::memcpy(data, layer_info.bytes().data(), requested_size);
 					return requested_size;
 				});
 
-			const auto& unit_size = meta().shader_info().thread_group_size;
+			constexpr auto unit_size = bloom_shader::entry_points::main::workgroup_size;
 			setup.dispatch.fixed_group_count = VkExtent3D{
-				.width = (layer_info.currentLayerExtent.x + unit_size.x - 1) / unit_size.x,
-				.height = (layer_info.currentLayerExtent.y + unit_size.y - 1) / unit_size.y,
+				.width = static_cast<std::uint32_t>((layer_extent.x + unit_size[0] - 1) / unit_size[0]),
+				.height = static_cast<std::uint32_t>((layer_extent.y + unit_size[1] - 1) / unit_size[1]),
 				.depth = 1,
 			};
 
-			setup.bindings.push_back({.binding = {1, 0}, .view = {
+			setup.bindings.push_back({.binding = bloom_binding<bloom_shader::bindings::down_mipmap_sample>, .view = {
 				.base_mip_level = 0,
 				.level_count = 0,
 				.base_array_layer = 0,
@@ -186,7 +191,7 @@ private:
 				.image_layout = VK_IMAGE_LAYOUT_GENERAL,
 			}});
 
-			setup.bindings.push_back({.binding = {2, 0}, .view = {
+			setup.bindings.push_back({.binding = bloom_binding<bloom_shader::bindings::up_mipmap_sample>, .view = {
 				.base_mip_level = 0,
 				.level_count = 0,
 				.base_array_layer = 0,
@@ -195,7 +200,7 @@ private:
 			}});
 
 			setup.bindings.push_back(sub_pass_binding_view{
-				.binding = {3, 0},
+				.binding = bloom_binding<bloom_shader::bindings::target>,
 				.resource_slot = i < total_mip_level ? slot_pair{1, no_slot} : slot_pair{no_slot, 0},
 				.view = {
 				.base_mip_level = i < total_mip_level ? i : reverse_after(i, total_mip_level) - target_scale,
@@ -304,19 +309,22 @@ private:
 private:
 	bloom_defines get_current_defines(unsigned layerIndex, const math::u32size2 extent,
 		const std::uint32_t total_mip_level) const noexcept{
-		return {
-			.currentLayerExtent = [&] -> math::u32size2{
-				if(layerIndex < total_mip_level){
-					return {extent.x >> (layerIndex + 1), extent.y >> (layerIndex + 1)};
-				} else{
-					return {extent.x >> reverse_after(layerIndex, total_mip_level), extent.y >> reverse_after(layerIndex, total_mip_level)};
-				}
-			}(),
-				.current_layer = reverse_after(layerIndex, total_mip_level),
-				.up_scaling = layerIndex >= total_mip_level,
-				.total_layer = total_mip_level,
-				.target_scale = static_cast<std::uint32_t>(std::max(0, get_target_scale())),
-		};
+		const auto layer_extent = [&] -> math::u32size2{
+			if(layerIndex < total_mip_level){
+				return {extent.x >> (layerIndex + 1), extent.y >> (layerIndex + 1)};
+			} else{
+				return {extent.x >> reverse_after(layerIndex, total_mip_level), extent.y >> reverse_after(layerIndex, total_mip_level)};
+			}
+		}();
+		bloom_defines value;
+		const auto fields = value.view();
+		fields.currentLayerExtent().at(0).set(layer_extent.x);
+		fields.currentLayerExtent().at(1).set(layer_extent.y);
+		fields.mip_index().set(reverse_after(layerIndex, total_mip_level));
+		fields.up_scaling().set(static_cast<std::uint32_t>(layerIndex >= total_mip_level));
+		fields.total_layer().set(total_mip_level);
+		fields.target_scale().set(static_cast<std::uint32_t>(std::max(0, get_target_scale())));
+		return value;
 	}
 
 	[[nodiscard]] int get_target_scale() const {
@@ -344,10 +352,10 @@ export
 		post_process_meta meta{
 				std::move(shader_info),
 				{
-					{{0}, {0, no_slot}}, //Input
-					{{1}, {1, no_slot}},
-					{{2}, {no_slot, 0}}, //Output
-					{{3}, {no_slot, 0}},
+					{bloom_binding<bloom_shader::bindings::input_image>, {0, no_slot}},
+					{bloom_binding<bloom_shader::bindings::down_mipmap_sample>, {1, no_slot}},
+					{bloom_binding<bloom_shader::bindings::up_mipmap_sample>, {no_slot, 0}},
+					{bloom_binding<bloom_shader::bindings::target>, {no_slot, 0}},
 				}
 			};
 

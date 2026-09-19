@@ -4,13 +4,13 @@ import post_process_lib;
 restrict WTexture2D output;
 
 [[vk::binding(1, 0)]]
-restrict readonly RWTexture2D input_base;
+readonly RWTexture2D input_base;
 
 [[vk::binding(2, 0)]]
-restrict readonly RWTexture2D input_light;
+readonly RWTexture2D input_light;
 
 [[vk::binding(3, 0)]]
-restrict readonly RWTexture2D input_bloom;
+readonly RWTexture2D input_bloom;
 
 [[shader("compute")]]
 [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]

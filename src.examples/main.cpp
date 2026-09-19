@@ -365,25 +365,25 @@ void prepare(mo_yanxi::gui::cfg::render_context& gui_context){
 		auto& tonemap_contrast = react_flow::attach(scene, react_flow::make_listener(
 			[=, &p = pass_present.data, &scene](float val){
 				post_task(scene, [&, val]{
-					p.set_ubo_value(&compositor::fullscreen_present_params::contrast, val);
+					p.set_ubo_value(&compositor::fullscreen_present_layout::contrast, val);
 				});
 			}));
 		auto& tonemap_exposure = react_flow::attach(scene, react_flow::make_listener(
 			[=, &p = pass_present.data, &scene](float val){
 				post_task(scene, [&, val]{
-					p.set_ubo_value(&compositor::fullscreen_present_params::exposure, val);
+					p.set_ubo_value(&compositor::fullscreen_present_layout::exposure, val);
 				});
 			}));
 		auto& tonemap_saturation = react_flow::attach(scene, react_flow::make_listener(
 			[=, &p = pass_present.data, &scene](float val){
 				post_task(scene, [&, val]{
-					p.set_ubo_value(&compositor::fullscreen_present_params::saturation, val);
+					p.set_ubo_value(&compositor::fullscreen_present_layout::saturation, val);
 				});
 			}));
 		auto& tonemap_gamma = react_flow::attach(scene, react_flow::make_listener(
 			[=, &p = pass_present.data, &scene](float val){
 				post_task(scene, [&, val]{
-					p.set_ubo_value(&compositor::fullscreen_present_params::gamma, val);
+					p.set_ubo_value(&compositor::fullscreen_present_layout::gamma, val);
 				});
 			}));
 
