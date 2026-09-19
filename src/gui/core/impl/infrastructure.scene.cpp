@@ -135,6 +135,7 @@ void scene::resize(const math::frect region){
 		renderer().resize(region);
 		root().resize(region.extent());
 		overlay_manager_.resize(region);
+
 		if(forked_scene_worker_){
 			//TODO resize forked scene?
 			// (void)forked_scene_worker_->get_scene().post_gui([region](scene& s){
@@ -286,13 +287,14 @@ void scene::layout(){
 	std::size_t count{};
 
 	independent_layouts_.swap();
-	while(root().layout_state.is_children_changed() || !independent_layouts_.get_cur().empty()){
+	auto& rt = root();
+	while(rt.layout_state.is_changed() || rt.layout_state.is_children_changed() || !independent_layouts_.get_cur().empty()){
 		for(const auto layout : independent_layouts_.get_cur()){
 			layout->try_layout();
 		}
 		independent_layouts_.get_cur().clear();
 
-		root().try_layout();
+		rt.try_layout();
 
 		count++;
 		if(count > 8){
