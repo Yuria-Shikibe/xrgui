@@ -486,7 +486,6 @@ public:
 	auto& create(Fn&& init, Args&&... args) requires(is_elem_ptr){
 		this->item_ = elem_ptr{
 				get_scene(), this, [&, this](elem_init_func_create_t<Fn>& e){
-					this->deduced_set_child_fill_parent(e);
 					init(e);
 				},
 				std::forward<Args>(args)...
@@ -499,7 +498,6 @@ public:
 	template <std::derived_from<elem> E, typename... Args>
 	E& emplace(Args&&... args) requires(is_elem_ptr){
 		this->item_ = elem_ptr{get_scene(), this, std::in_place_type<E>, std::forward<Args>(args)...};
-		scroll_adaptor::deduced_set_child_fill_parent(*this->item_);
 		update_children_abs_src();
 		notify_isolated_layout_changed();
 
@@ -626,10 +624,6 @@ private:
 		force_hori_scroll_enabled_ = false;
 		force_vert_scroll_enabled_ = false;
 
-		slot_access::for_elem(item_, [this](elem& element){
-			this->deduced_set_child_fill_parent(element);
-		});
-
 		using namespace layout;
 		const auto policy = effective_item_layout_policy();
 
@@ -650,10 +644,10 @@ private:
 		optional_mastering_extent bound = slot_access::elem_or(
 			item_,
 			[&]{
-				return util::get_fill_parent_restriction(content_extent(), fill_mask, !fill_mask);
+				return util::get_child_fill_restriction(content_extent(), fill_mask, !fill_mask);
 			},
 			[&](elem& element){
-				util::set_fill_parent(element, content_extent(), fill_mask, !fill_mask);
+				util::apply_child_fill_axes(element, content_extent(), fill_mask, !fill_mask);
 				if(policy != layout::layout_policy::none){
 					adaptor_set_prefer_extent(get_viewport_extent());
 				}
@@ -738,34 +732,6 @@ private:
 
 		adaptor_layout_elem();
 		if(overlay_scroll_bars_) this->post_task([](elem& e){util::update_insert(e, update_channel::draw);});
-	}
-
-	void deduced_set_child_fill_parent(elem& element) const noexcept{
-		using namespace layout;
-		element.restriction_extent = extent_by_external;
-		const auto policy = effective_item_layout_policy();
-
-		if(policy == layout_policy::none){
-			element.set_fill_parent({false, false}, propagate_mask::none);
-			return;
-		}
-
-		auto [major, minor] = layout::get_vec_ptr(policy);
-		auto [depMajor, depMinor] = layout::get_vec_ptr<bool>(policy);
-
-		if(expand_policy_ == layout::expand_policy::passive){
-			math::bool2 fill{};
-			fill.*depMajor = true;
-			fill.*depMinor = false;
-			element.set_fill_parent(fill, propagate_mask::none);
-			element.restriction_extent.set_major(policy, content_extent().*major);
-		} else{
-			math::bool2 fill{};
-			fill.*depMajor = false;
-			fill.*depMinor = true;
-			element.set_fill_parent(fill, propagate_mask::none);
-			element.restriction_extent.set_minor(policy, content_extent().*minor);
-		}
 	}
 
 	void update_children_abs_src() noexcept{

@@ -6,30 +6,6 @@ import mo_yanxi.typesetting.rich_text;
 import mo_yanxi.math.vector2;
 
 namespace mo_yanxi::typesetting {
-template<typename T, std::ranges::forward_range Rng>
-void replace_range(std::vector<T>& vec,
-				   typename std::vector<T>::iterator first,
-				   typename std::vector<T>::iterator last,
-				   Rng&& rng){
-	auto it_old = first;
-	auto it_new = std::ranges::begin(rng);
-	auto end_new = std::ranges::end(rng);
-
-
-	while (it_old != last && it_new != end_new) {
-		*it_old = *it_new; // 如果新旧元素类型支持转移，这里也可以写 std::move(*it_new)
-		++it_old;
-		++it_new;
-	}
-
-	if (it_new == end_new) {
-		// 情况 1: 新区间较短或长度恰好相等，删除旧区间多余的部分
-		vec.erase(it_old, last);
-	} else {
-		vec.insert_range(last, std::ranges::subrange{it_new, end_new});
-	}
-}
-
 export struct text_segment {
     std::uint32_t start_pos{};
     std::uint32_t end_pos{};
@@ -59,6 +35,44 @@ private:
     const tokenized_text* source_text_{nullptr};
     math::vec2 total_extent_{};
 
+    static std::uint32_t shift_position(std::uint32_t pos, std::int64_t diff) {
+        const std::int64_t shifted = static_cast<std::int64_t>(pos) + diff;
+        if (shifted < 0 || shifted > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+            throw std::out_of_range{"segmented_layout_manager edit shifts segment outside uint32 range"};
+        }
+        return static_cast<std::uint32_t>(shifted);
+    }
+
+    static void append_line_segments(
+        std::u32string_view chars,
+        std::uint32_t start,
+        std::uint32_t end,
+        std::vector<text_segment>& out) {
+        if (start > end || end > chars.size()) {
+            throw std::out_of_range{"segmented_layout_manager segment range outside source text"};
+        }
+
+        if (start == end) {
+            if (!chars.empty() &&
+                (start == 0 || start == chars.size() || chars[start] == U'\n' || chars[start - 1] == U'\n')) {
+                out.emplace_back(start, end);
+            }
+            return;
+        }
+
+        std::uint32_t current_start = start;
+        for (std::uint32_t i = start; i < end; ++i) {
+            if (chars[i] == U'\n') {
+                out.emplace_back(current_start, i);
+                current_start = i + 1;
+            }
+        }
+
+        if (current_start < end || chars[end - 1] == U'\n') {
+            out.emplace_back(current_start, end);
+        }
+    }
+
 public:
     [[nodiscard]] segmented_layout_manager() = default;
     [[nodiscard]] explicit(false) segmented_layout_manager(const tokenized_text& text){
@@ -71,58 +85,46 @@ public:
         invalidate_all();
     }
 
-	template <typename Pat>
-	void split(Pat&& pat){
-    	auto text = source_text_->get_text();
-    	auto src = text.data();
-    	segments_.clear();
-    	for(auto subrange : text | std::views::split(std::forward<Pat>(pat))){
-    		std::u32string_view substr{subrange};
-    		auto beg = (std::uint32_t)(substr.data() - src);
-    		auto end = (std::uint32_t)(beg + substr.size());
-    		segments_.emplace_back(beg, end);
-    	}
-    }
-
     // 1. 增量更新段落：精准剔除受影响的段落并重新划分，保留安全段落的缓存
     void apply_edit(std::uint32_t edit_start, std::uint32_t old_len, std::uint32_t new_len) {
-        if (!source_text_) return;
+        if (!source_text_) {
+            throw std::logic_error{"segmented_layout_manager::apply_edit called before bind_text"};
+        }
+        if (old_len == 0 && new_len == 0) return;
+
+        const auto chars = source_text_->get_text();
+        const std::uint64_t new_size = chars.size();
+        const std::uint64_t old_size = new_size + old_len - new_len;
+        const std::uint64_t old_end = static_cast<std::uint64_t>(edit_start) + old_len;
+        const std::uint64_t new_end = static_cast<std::uint64_t>(edit_start) + new_len;
+        if (new_size > std::numeric_limits<std::uint32_t>::max() ||
+            old_size > std::numeric_limits<std::uint32_t>::max() ||
+            edit_start > old_size || old_end > old_size || new_end > new_size) {
+            throw std::out_of_range{"segmented_layout_manager edit range outside source text"};
+        }
+
         if (segments_.empty()) {
             invalidate_all();
             return;
         }
 
-        const std::uint32_t old_end = edit_start + old_len;
-        const std::int32_t diff = static_cast<std::int32_t>(new_len) - static_cast<std::int32_t>(old_len);
+        const std::int64_t diff = static_cast<std::int64_t>(new_len) - static_cast<std::int64_t>(old_len);
 
         auto start_it = segments_.end();
         auto end_it = segments_.begin();
 
         // 寻找受影响的段落区间 [start_it, end_it)
         for (auto it = segments_.begin(); it != segments_.end(); ++it) {
-            bool intersects = false;
-            if (old_len == 0) {
-                // 纯插入情况：判断插入点是否在段落内 [start_pos, end_pos)
-                intersects = (it->start_pos <= edit_start && edit_start < it->end_pos);
-                // 边缘情况：插入点在文本最末尾
-                if (edit_start == it->end_pos && (it + 1) == segments_.end()) {
-                    intersects = true;
-                }
-            } else {
-                // 替换/删除情况：判断区间是否相交
-                intersects = (std::max(it->start_pos, edit_start) < std::min(it->end_pos, old_end));
-            }
-
+            const bool intersects = static_cast<std::uint64_t>(it->start_pos) <= old_end &&
+                static_cast<std::uint64_t>(it->end_pos) >= edit_start;
             if (intersects) {
                 if (start_it == segments_.end()) start_it = it;
                 end_it = it + 1;
             }
         }
 
-        // 如果没有找到相交段落（可能是超界等异常情况），触发全量重建
         if (start_it == segments_.end()) {
-            invalidate_all();
-            return;
+            throw std::out_of_range{"segmented_layout_manager edit does not touch any cached segment"};
         }
 
         std::uint32_t affected_old_start = start_it->start_pos;
@@ -130,27 +132,26 @@ public:
 
         // 平移未受影响的后续段落的索引
         for (auto it = end_it; it != segments_.end(); ++it) {
-            it->start_pos += diff;
-            it->end_pos += diff;
-        }
-
-        std::uint32_t affected_new_end = affected_old_end + diff;
-        std::vector<text_segment> new_sub_segments;
-        const auto chars = source_text_->get_text();
-
-        // 在新的受影响区间内，重新扫描换行符划分段落
-        std::uint32_t current_start = affected_old_start;
-        for (std::uint32_t i = affected_old_start; i < affected_new_end && i < chars.size(); ++i) {
-            if (chars[i] == U'\n') {
-                new_sub_segments.push_back(text_segment{current_start, i + 1});
-                current_start = i + 1;
+            it->start_pos = segmented_layout_manager::shift_position(it->start_pos, diff);
+            it->end_pos = segmented_layout_manager::shift_position(it->end_pos, diff);
+            for (auto& cluster : it->local_layout.clusters) {
+                cluster.cluster_index = segmented_layout_manager::shift_position(cluster.cluster_index, diff);
             }
         }
-        if (current_start < affected_new_end) {
-            new_sub_segments.push_back(text_segment{current_start, affected_new_end});
-        }
 
-    	replace_range(segments_, start_it, end_it, new_sub_segments | std::views::as_rvalue);
+        std::uint32_t affected_new_end = segmented_layout_manager::shift_position(affected_old_end, diff);
+        std::vector<text_segment> new_sub_segments;
+        segmented_layout_manager::append_line_segments(chars, affected_old_start, affected_new_end, new_sub_segments);
+
+        const std::size_t replace_start = static_cast<std::size_t>(start_it - segments_.begin());
+        const std::size_t replace_end = static_cast<std::size_t>(end_it - segments_.begin());
+        segments_.erase(segments_.begin() + replace_start, segments_.begin() + replace_end);
+        segments_.insert(
+            segments_.begin() + replace_start,
+            std::make_move_iterator(new_sub_segments.begin()),
+            std::make_move_iterator(new_sub_segments.end()));
+        if (segments_.empty()) total_extent_ = {};
+        else assemble_coordinates();
     }
 
     // 全量重建所有段落
@@ -158,7 +159,9 @@ public:
 	    segments_.clear();
 	    total_extent_ = {};
 	    if(!source_text_ || source_text_->empty()) return;
-	    split(std::u32string_view{U"\n\n"});
+        const auto chars = source_text_->get_text();
+        segmented_layout_manager::append_line_segments(
+            chars, 0, static_cast<std::uint32_t>(chars.size()), segments_);
     }
 
     // 2. 核心更新逻辑：只排版脏段落
@@ -203,7 +206,7 @@ public:
 
 	template <typename S>
 	auto end(this S&& self) noexcept{
-	    return std::forward_like<S>(self.segments_).begin();
+	    return std::forward_like<S>(self.segments_).end();
     }
 
     // 4. 全局命中测试代理

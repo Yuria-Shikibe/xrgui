@@ -724,13 +724,53 @@ private:
 				};
 		};
 
+		auto switch_wrap_state = [&](const rich_text_token::set_wrap_frame current_wrap_state, bool is_delim){
+			if(layout_buffer_.active_wrap_type == current_wrap_state.type) return;
+			if(rs.active_ul_start){
+				this->submit_underline(results, *rs.active_ul_start, rs.prev_color, is_delim);
+				rs.active_ul_start.reset();
+			}
+			if(rs.active_wrap_start){
+				this->submit_wrap_frame(results, *rs.active_wrap_start, rs.prev_color, is_delim);
+				rs.active_wrap_start.reset();
+			}
+
+			const float pad_prev = get_safe_pad(layout_buffer_.active_wrap_type);
+			const float pad_curr = get_safe_pad(current_wrap_state.type);
+			const float total_pad = pad_prev + pad_curr;
+			if(total_pad > 0.001f){
+				if(this->is_reversed()){
+					layout_buffer_.cursor.*state_.major_p -= total_pad;
+				} else{
+					layout_buffer_.cursor.*state_.major_p += total_pad;
+				}
+			}
+
+			layout_buffer_.active_wrap_type = current_wrap_state.type;
+		};
+
+		auto note_justify_gap = [&](){
+			if(results.elems.size() > layout_buffer_.line_span.elem_start){
+				layout_buffer_.justify_gap_count++;
+			}
+		};
+
 		results.elems.reserve(results.elems.size() + len);
 
 		for(std::uint32_t i = 0; i < len; ++i){
 			const font::glyph_index_t gid = infos[i].codepoint;
 			const auto current_cluster = infos[i].cluster;
 			const auto ch = full_text.get_text()[current_cluster];
-			const bool is_delimiter = (ch == U' ' || ch == U'\t' || ch == U'\r' || ch == U'\n' || is_separator(ch));
+			const auto break_class = classify_line_break(ch);
+			const bool is_space_break = is_line_break_space(break_class);
+			const bool is_mandatory_break = is_mandatory_line_break(break_class);
+			const bool is_new_cluster = i == 0 || current_cluster != infos[i - 1].cluster;
+			const bool has_prev_cluster = is_new_cluster && current_cluster > 0;
+			const auto prev_break_class = has_prev_cluster
+				                              ? classify_line_break(full_text.get_text()[current_cluster - 1])
+				                              : line_break_class::word;
+			const bool has_break_before = has_prev_cluster && can_break_before(prev_break_class, break_class);
+			const bool is_delimiter = is_mandatory_break || is_space_break || has_break_before;
 
 			bool was_ul = false;
 			bool is_ul = false;
@@ -749,33 +789,7 @@ private:
 			rs.prev_color = get_font_color_(config_);
 			auto rich_offset = get_font_offset_(config_);
 
-			bool wrap_changed = layout_buffer_.active_wrap_type != current_wrap_state.type;
-
-			if(wrap_changed && rs.active_ul_start){
-				this->submit_underline(results, *rs.active_ul_start, rs.prev_color, is_delimiter);
-				rs.active_ul_start.reset();
-			}
-
-			if(wrap_changed){
-				if(rs.active_wrap_start){
-					this->submit_wrap_frame(results, *rs.active_wrap_start, rs.prev_color, is_delimiter);
-					rs.active_wrap_start.reset();
-				}
-
-				float pad_prev = get_safe_pad(layout_buffer_.active_wrap_type);
-				float pad_curr = get_safe_pad(current_wrap_state.type);
-				float total_pad = pad_prev + pad_curr;
-
-				if(total_pad > 0.001f){
-					if(this->is_reversed()){
-						layout_buffer_.cursor.*state_.major_p -= total_pad;
-					} else{
-						layout_buffer_.cursor.*state_.major_p += total_pad;
-					}
-				}
-
-				layout_buffer_.active_wrap_type = current_wrap_state.type;
-			}
+			switch_wrap_state(current_wrap_state, is_delimiter);
 
 			if(was_ul && !is_ul && rs.active_ul_start){
 				this->submit_underline(results, *rs.active_ul_start, rs.prev_color, is_delimiter);
@@ -796,62 +810,26 @@ private:
 					};
 			}
 
-			if(layout_buffer_.active_wrap_type != current_wrap_state.type){
-				if(rs.active_wrap_start){
-					this->submit_wrap_frame(results, *rs.active_wrap_start, rs.prev_color, is_delimiter);
-					rs.active_wrap_start.reset();
-				}
-
-				float pad_prev = get_safe_pad(layout_buffer_.active_wrap_type);
-				float pad_curr = get_safe_pad(current_wrap_state.type);
-				float total_pad = pad_prev + pad_curr;
-
-				if(total_pad > 0.001f){
-					if(this->is_reversed()){
-						layout_buffer_.cursor.*state_.major_p -= total_pad;
-					} else{
-						layout_buffer_.cursor.*state_.major_p += total_pad;
-					}
-				}
-
-				layout_buffer_.active_wrap_type = current_wrap_state.type;
-			}
-
-			if(is_wrap && !rs.active_wrap_start){
-				rs.active_wrap_start = wrap_start_info{
-						layout_buffer_.cursor, this->get_current_gap_index(results, is_delimiter),
-						current_wrap_state.type, current_cluster
-					};
-			}
-
-			if(is_delimiter){
+			if(has_break_before && !is_space_break && !is_mandatory_break){
 				flush_current_cluster();
-
-				if(ch == U'\r' || ch == U'\n'){
-					flush_decorations(true, ch, current_cluster);
-				}
-
 				if(!this->flush_block_impl<IsInf>(config_, results, rs)) return false;
+				note_justify_gap();
 			}
 
-			const font::glyph_identity glyph_id{gid, metrics.snapped_size};
-			const auto exact_metrics = manager_->get_glyph_metrics_exact(face, glyph_id);
-			auto opt_borrow = manager_->borrow_glyph_region(face, gid);
-			const font::glyph loaded_glyph = opt_borrow
-				? font::glyph{std::move(*opt_borrow), exact_metrics}
-				: font::glyph{exact_metrics};
 			const math::vec2 run_advance{
 					font::normalize_len(pos[i].x_advance) * metrics.run_scale_factor.x,
 					font::normalize_len(pos[i].y_advance) * metrics.run_scale_factor.y
 				};
 
 			
-			if(ch == U'\r' || ch == U'\n'){
+			if(is_mandatory_break){
 				flush_current_cluster();
 				static_cast<block_data&>(layout_buffer_).max_bound_height(metrics.run_font_asc, metrics.run_font_desc);
 
 				const math::frect rect = calc_logical_rect(rich_offset, 1.f, -1.f);
 				cluster_push_(results, logical_cluster{current_cluster, 1, rect});
+
+				flush_decorations(true, ch, current_cluster);
 
 				if(ch == U'\n'){
 					
@@ -890,6 +868,8 @@ private:
 
 				const math::frect tab_rect = calc_logical_rect(rich_offset, step_advance.x, -step_advance.y);
 				cluster_push_(results, logical_cluster{current_cluster, 1, tab_rect});
+				if(!this->flush_block_impl<IsInf>(config_, results, rs)) return false;
+				note_justify_gap();
 				continue;
 			} else if(ch == U' '){
 				flush_current_cluster();
@@ -898,6 +878,8 @@ private:
 				const math::frect space_rect = calc_logical_rect(rich_offset, run_advance.x, -run_advance.y);
 				cluster_push_(results, logical_cluster{current_cluster, 1, space_rect});
 				layout_buffer_.cursor = this->move_pen(layout_buffer_.cursor, run_advance);
+				if(!this->flush_block_impl<IsInf>(config_, results, rs)) return false;
+				note_justify_gap();
 				continue;
 			}
 
@@ -1006,6 +988,8 @@ private:
 				};
 
 			const math::vec2 visual_base_pos = layout_buffer_.cursor + glyph_local_draw_pos;
+			const font::glyph_identity glyph_id{gid, metrics.snapped_size};
+			const font::glyph loaded_glyph = manager_->get_glyph_exact(face, glyph_id);
 			const math::frect actual_aabb = loaded_glyph.metrics().place_to(visual_base_pos, metrics.run_scale_factor);
 			math::frect draw_aabb = actual_aabb.copy().expand(font::font_draw_expand * metrics.run_scale_factor);
 
@@ -1120,6 +1104,7 @@ private:
 		line new_line;
 		new_line.start_pos = offset_vec;
 		new_line.rect = layout_buffer_.line_bound;
+		new_line.justify_gap_count = layout_buffer_.justify_gap_count;
 		new_line.glyph_range = subrange(layout_buffer_.line_span.elem_start,
 			(typst_szt)(line_elem_end - layout_buffer_.line_span.elem_start));
 		if constexpr(enable_cluster_record){

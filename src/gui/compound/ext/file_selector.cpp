@@ -482,7 +482,6 @@ file_selector::file_entry::file_entry(scene& scene, elem* parent, file_selector&
 
 	set_head_size({layout::size_category::scaling});
 	set_pad(16);
-	set_fill_parent({true});
 	set_expand_policy(layout::expand_policy::passive);
 }
 

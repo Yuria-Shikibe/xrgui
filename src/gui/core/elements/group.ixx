@@ -220,17 +220,7 @@ public:
 protected:
 
 	bool resize_impl(const math::vec2 size) override{
-		if(elem::resize_impl(size)){
-			const auto newSize = content_extent();
-			bool any = false;
-			for(auto& element : exposed_children()){
-				any = any || util::set_fill_parent(*element, newSize);
-			}
-			if(any)notify_layout_changed_on_element_change();
-			return true;
-		}
-
-		return false;
+		return elem::resize_impl(size);
 	}
 
 #pragma endregion
@@ -282,7 +272,6 @@ protected:
 	}
 
 	void on_element_add(elem& elem) const{
-		util::set_fill_parent(elem, content_extent());
 		elem.update_abs_src(content_src_pos_abs());
 	}
 
@@ -290,7 +279,7 @@ protected:
 
 /**
  *
- * @brief element in this group have no layout relation with the group, except fill parent.
+ * @brief element in this group have no layout relation with the group.
  */
 export
 struct loose_group : basic_group{
@@ -303,7 +292,6 @@ struct loose_group : basic_group{
 
 	void layout_elem() override{
 		for(const auto& element : children_){
-			util::set_fill_parent(*element, content_extent());
 			element->try_layout();
 			element->update_abs_src(content_src_pos_abs());
 		}

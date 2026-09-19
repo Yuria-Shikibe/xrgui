@@ -301,7 +301,6 @@ public:
 protected:
 	cursor_states cursor_states_{};
 
-	math::bool2 fill_parent_{};
 	bool extend_focus_until_mouse_drop{};
 	bool propagate_scaling_{true};
 
@@ -1011,15 +1010,6 @@ public:
 		return context_scaling_ * inherent_scaling_;
 	}
 
-	[[nodiscard]] FORCE_INLINE inline math::bool2 get_fill_parent() const noexcept{
-		return fill_parent_;
-	}
-
-	FORCE_INLINE inline void set_fill_parent(math::bool2 f, propagate_mask notify = propagate_mask::force_upper) noexcept{
-		fill_parent_ = f;
-		notify_layout_changed(notify);
-	}
-
 	[[nodiscard]] FORCE_INLINE inline bool is_toggled() const noexcept{ return toggled; }
 
 	[[nodiscard]] FORCE_INLINE inline bool is_visible() const noexcept{ return !invisible; }
@@ -1408,11 +1398,6 @@ void dfs_record_inbound_element(
 	for(const auto& child : current->exposed_children()/* | std::views::reverse*/){
 		if(!child->is_visible())continue;
 		util::dfs_record_inbound_element<Container>(transformed, selected, child);
-
-		//TODO better inbound shadow, maybe dialog system instead of add to root
-		if(child->interactivity == interactivity_flag::intercept && child->get_fill_parent().x && child->get_fill_parent().y){
-			break;
-		}
 	}
 }
 
@@ -1427,14 +1412,14 @@ std::vector<elem*, std::remove_cvref_t<Alloc>> dfs_find_deepest_element(elem* ro
 
 
 export
-layout::optional_mastering_extent get_fill_parent_restriction(
+layout::optional_mastering_extent get_child_fill_restriction(
 	const math::vec2 boundSize,
-	const math::bool2 fillparent = {true, true},
+	const math::bool2 fill_axes = {true, true},
 	const math::bool2 expansion_mask = {false, false}){
 	// For filled axes, the child is bounded by the parent content size. For non-filled
 	// axes, expansion_mask selects whether the child may resolve that axis freely and
 	// propagate the requirement upward (pending) or remains bounded by boundSize.
-	const auto [fx, fy] = fillparent;
+	const auto [fx, fy] = fill_axes;
 	layout::optional_mastering_extent restriction_extent;
 
 
@@ -1460,15 +1445,15 @@ layout::optional_mastering_extent get_fill_parent_restriction(
 }
 
 export
-bool set_fill_parent(
+bool apply_child_fill_axes(
 	elem& item,
 	const math::vec2 boundSize,
-	const math::bool2 mask = {true, true},
+	const math::bool2 fill_axes = {true, true},
 	const math::bool2 expansion_mask = {false, false},
 	const propagate_mask direction_mask = propagate_mask::lower){
-	const auto [fx, fy] = item.get_fill_parent() && mask;
+	const auto [fx, fy] = fill_axes;
 
-	item.restriction_extent = get_fill_parent_restriction(boundSize, {fx, fy}, expansion_mask);
+	item.restriction_extent = get_child_fill_restriction(boundSize, {fx, fy}, expansion_mask);
 
 	const auto [ox, oy] = item.extent();
 	return item.resize({

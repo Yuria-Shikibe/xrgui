@@ -9,8 +9,6 @@ namespace mo_yanxi::gui{
 math::vec2 overlay::get_overlay_extent(const math::vec2 scene_viewport_size) const{
 	using namespace layout;
 
-	//TODO fill parent?
-
 	auto ext = layout_config.extent;
 	if(ext.width.type == size_category::passive){
 		ext.width.value = scene_viewport_size.x * std::clamp(ext.width.value, 0.f, 1.f);

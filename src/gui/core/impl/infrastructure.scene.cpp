@@ -129,6 +129,7 @@ void scene::drop_(const elem* target) noexcept{
 }
 
 void scene::resize(const math::frect region){
+	
 	assert(is_on_scene_thread(*this));
 	if(util::try_modify(region_, region)){
 		renderer().resize(region);

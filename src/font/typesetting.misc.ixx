@@ -92,6 +92,7 @@ export struct line_align_result{
 export struct line{
 	subrange glyph_range;
 	subrange cluster_range;
+	typst_szt justify_gap_count{};
 
 	layout_rect rect;
 	math::vec2 start_pos;
@@ -122,8 +123,10 @@ export struct line{
 			case line_alignment::end : factor = is_reversed ? 0.f : 1.f;
 				break;
 			case line_alignment::justify : factor = is_reversed ? 1.f : 0.f;
-				if(glyph_range.size > 1){
-					spacing = remaining / static_cast<float>(glyph_range.size - 1);
+				if(const typst_szt gap_count = justify_gap_count != 0
+					   ? justify_gap_count
+					   : (glyph_range.size > 1 ? glyph_range.size - 1 : 0)){
+					spacing = remaining / static_cast<float>(gap_count);
 				}
 				break;
 			}
@@ -273,24 +276,199 @@ export struct glyph_layout : glyph_layout_draw_only{
 };
 
 
-FORCE_INLINE CONST_FN constexpr bool is_separator(char32_t c) noexcept{
-	if(c < 0x80){
-		return c == U',' || c == U'.' || c == U';' || c == U':' || c == U'!' || c == U'?';
+enum struct line_break_class : std::uint8_t{
+	word,
+	space,
+	glue,
+	mandatory,
+	ideograph,
+	open_punctuation,
+	close_punctuation,
+	hyphen
+};
+
+template <std::size_t N>
+FORCE_INLINE CONST_FN constexpr bool in_ranges(
+	const char32_t c,
+	const char32_t (&starts)[N],
+	const char32_t (&ends)[N]) noexcept{
+	for(std::size_t i = 0; i < N; ++i){
+		if(c >= starts[i] && c <= ends[i]) return true;
 	}
-	constexpr char32_t starts[16] = {
-			0x0000, 0x1100, 0x2026, 0x2E80, 0x3001, 0x3040, 0x3100, 0x31F0, 0x3400,
-			0x4E00, 0xAC00, 0xFF01, 0xFF0C, 0xFF1A, 0xFF1F, 0xFFFFFFFF
+	return false;
+}
+
+FORCE_INLINE CONST_FN constexpr bool is_ideographic_line_break_char(const char32_t c) noexcept{
+	constexpr char32_t starts[] = {
+			0x1100, 0x2E80, 0x3040, 0x3100, 0x31F0, 0x3400,
+			0x4E00, 0xAC00, 0xF900, 0x20000, 0x2A700, 0x2B740, 0x2B820, 0x2CEB0, 0x30000
 		};
-	constexpr char32_t ends[16] = {
-			0x0000, 0x11FF, 0x2026, 0x2FDF, 0x3002, 0x30FF, 0x31BF, 0x31FF, 0x4DBF,
-			0x9FFF, 0xD7AF, 0xFF01, 0xFF0C, 0xFF1B, 0xFF1F, 0xFFFFFFFF
+	constexpr char32_t ends[] = {
+			0x11FF, 0x2FDF, 0x30FF, 0x31BF, 0x31FF, 0x4DBF,
+			0x9FFF, 0xD7AF, 0xFAFF, 0x2A6DF, 0x2B73F, 0x2B81F, 0x2CEAF, 0x2EBEF, 0x3134F
 		};
-	std::uint32_t idx = 0;
-	idx |= (static_cast<std::uint32_t>(c >= starts[idx | 8]) << 3);
-	idx |= (static_cast<std::uint32_t>(c >= starts[idx | 4]) << 2);
-	idx |= (static_cast<std::uint32_t>(c >= starts[idx | 2]) << 1);
-	idx |= static_cast<std::uint32_t>(c >= starts[idx | 1]);
-	return c <= ends[idx];
+	return in_ranges(c, starts, ends);
+}
+
+FORCE_INLINE CONST_FN constexpr bool is_open_punctuation_line_break_char(const char32_t c) noexcept{
+	switch(c){
+	case U'(':
+	case U'[':
+	case U'{':
+	case 0x2018:
+	case 0x201C:
+	case 0x3008:
+	case 0x300A:
+	case 0x300C:
+	case 0x300E:
+	case 0x3010:
+	case 0x3014:
+	case 0x3016:
+	case 0x3018:
+	case 0x301A:
+	case 0xFF08:
+	case 0xFF3B:
+	case 0xFF5B:
+		return true;
+	default:
+		return false;
+	}
+}
+
+FORCE_INLINE CONST_FN constexpr bool is_close_punctuation_line_break_char(const char32_t c) noexcept{
+	switch(c){
+	case U',':
+	case U'.':
+	case U';':
+	case U':':
+	case U'!':
+	case U'?':
+	case U')':
+	case U']':
+	case U'}':
+	case 0x2019:
+	case 0x201D:
+	case 0x2025:
+	case 0x2026:
+	case 0x3001:
+	case 0x3002:
+	case 0x3009:
+	case 0x300B:
+	case 0x300D:
+	case 0x300F:
+	case 0x3011:
+	case 0x3015:
+	case 0x3017:
+	case 0x3019:
+	case 0x301B:
+	case 0xFF01:
+	case 0xFF09:
+	case 0xFF0C:
+	case 0xFF0E:
+	case 0xFF1A:
+	case 0xFF1B:
+	case 0xFF1F:
+	case 0xFF3D:
+	case 0xFF5D:
+		return true;
+	default:
+		return false;
+	}
+}
+
+FORCE_INLINE CONST_FN constexpr bool is_hyphen_line_break_char(const char32_t c) noexcept{
+	switch(c){
+	case U'-':
+	case 0x2010:
+	case 0x2012:
+	case 0x2013:
+	case 0x2014:
+	case 0x2212:
+	case 0xFF0D:
+		return true;
+	default:
+		return false;
+	}
+}
+
+FORCE_INLINE CONST_FN constexpr bool is_glue_line_break_char(const char32_t c) noexcept{
+	switch(c){
+	case 0x00A0:
+	case 0x2011:
+	case 0x202F:
+		return true;
+	default:
+		return false;
+	}
+}
+
+FORCE_INLINE CONST_FN constexpr line_break_class classify_line_break(const char32_t c) noexcept{
+	if(c < 0x80){
+		switch(c){
+		case U'\r':
+		case U'\n':
+			return line_break_class::mandatory;
+		case U' ':
+		case U'\t':
+			return line_break_class::space;
+		case U'(':
+		case U'[':
+		case U'{':
+			return line_break_class::open_punctuation;
+		case U',':
+		case U'.':
+		case U';':
+		case U':':
+		case U'!':
+		case U'?':
+		case U')':
+		case U']':
+		case U'}':
+			return line_break_class::close_punctuation;
+		case U'-':
+			return line_break_class::hyphen;
+		default:
+			return line_break_class::word;
+		}
+	}
+	if(is_glue_line_break_char(c)) return line_break_class::glue;
+	if(is_open_punctuation_line_break_char(c)) return line_break_class::open_punctuation;
+	if(is_close_punctuation_line_break_char(c)) return line_break_class::close_punctuation;
+	if(is_hyphen_line_break_char(c)) return line_break_class::hyphen;
+	if(is_ideographic_line_break_char(c)) return line_break_class::ideograph;
+	return line_break_class::word;
+}
+
+FORCE_INLINE CONST_FN constexpr bool can_break_before(
+	const line_break_class prev,
+	const line_break_class curr) noexcept{
+	if(curr == line_break_class::mandatory) return true;
+	if(prev == line_break_class::mandatory) return false;
+	if(prev == line_break_class::glue || curr == line_break_class::glue) return false;
+	if(curr == line_break_class::space) return true;
+	if(prev == line_break_class::space) return false;
+	if(curr == line_break_class::close_punctuation) return false;
+	if(prev == line_break_class::open_punctuation) return false;
+	if(prev == line_break_class::hyphen) return true;
+	if(curr == line_break_class::open_punctuation) return true;
+	if(prev == line_break_class::close_punctuation) return curr != line_break_class::close_punctuation;
+	return prev == line_break_class::ideograph || curr == line_break_class::ideograph;
+}
+
+FORCE_INLINE CONST_FN constexpr bool is_line_break_space(const line_break_class cls) noexcept{
+	return cls == line_break_class::space;
+}
+
+FORCE_INLINE CONST_FN constexpr bool is_mandatory_line_break(const line_break_class cls) noexcept{
+	return cls == line_break_class::mandatory;
+}
+
+FORCE_INLINE CONST_FN constexpr bool is_separator(char32_t c) noexcept{
+	const auto cls = classify_line_break(c);
+	return cls == line_break_class::ideograph ||
+	       cls == line_break_class::open_punctuation ||
+	       cls == line_break_class::close_punctuation ||
+	       cls == line_break_class::hyphen;
 }
 
 font::hb::font_ptr create_harfbuzz_font(const font::font_face_handle& face){
@@ -343,6 +521,7 @@ struct line_data{
 	layout_rect line_bound{};
 	math::vec2 line_pos_min{math::vectors::constant2<float>::inf_positive_vec2};
 	math::vec2 line_pos_max{-math::vectors::constant2<float>::inf_positive_vec2};
+	typst_szt justify_gap_count{};
 
 	FORCE_INLINE inline void clear() & noexcept{
 		*this = {};
