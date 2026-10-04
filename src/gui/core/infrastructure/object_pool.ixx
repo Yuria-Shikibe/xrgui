@@ -219,7 +219,7 @@ private:
 		std::pair<const mo_yanxi::type_identity_index, object_pool_wrapper>
 	>;
 
-	using map_type = gtl::parallel_node_hash_map<
+	using map_type = gtl::parallel_node_hash_map_m<
 		mo_yanxi::type_identity_index,
 		object_pool_wrapper,
 		std::hash<mo_yanxi::type_identity_index>,
