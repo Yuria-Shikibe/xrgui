@@ -51,7 +51,7 @@ struct basic_assets_page{
 	using resource_id_type = resource_id;
 	using string_vector_allocator = rebound_allocator<allocator_type, std::string>;
 
-	using alias_map = gtl::parallel_flat_hash_map<
+	using alias_map = gtl::parallel_flat_hash_map_m<
 		std::string, resource_id,
 		string_hash, string_equal,
 		rebound_allocator<allocator_type, std::pair<const std::string, resource_id>>>;
@@ -71,7 +71,7 @@ private:
 	constexpr static resource_id initial_free_id = std::rotr(resource_id{1}, 1);
 	mutable std::atomic<resource_id> last_id_{initial_free_id};
 
-	using resource_map = gtl::parallel_flat_hash_map<
+	using resource_map = gtl::parallel_flat_hash_map_m<
 		resource_id, entry,
 		std::hash<resource_id>, std::equal_to<resource_id>,
 		rebound_allocator<allocator_type, std::pair<const resource_id, entry>>>;
@@ -220,7 +220,7 @@ struct basic_resource_manager{
 	using page_type = basic_assets_page<handle_type, allocator_type>;
 
 private:
-	using pages_map_type = gtl::parallel_node_hash_map<
+	using pages_map_type = gtl::parallel_node_hash_map_m<
 		std::string, page_type,
 		string_hash, string_equal,
 		rebound_allocator<allocator_type, std::pair<const std::string, page_type>>>;
