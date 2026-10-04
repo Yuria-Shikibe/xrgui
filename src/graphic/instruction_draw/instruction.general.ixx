@@ -18,9 +18,9 @@ module;
 
 export module mo_yanxi.graphic.g2d.general;
 
-export import mo_yanxi.graphic.image_view_registry;
-
 import std;
+
+export import mo_yanxi.graphic.image_view_registry;
 import mo_yanxi.meta_programming;
 import mo_yanxi.concepts;
 import mo_yanxi.binary_trace;

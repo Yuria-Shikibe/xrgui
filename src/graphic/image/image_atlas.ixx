@@ -2,30 +2,23 @@ module;
 
 #include <vulkan/vulkan.h>
 #include <cassert>
+#include <cstring>
 #include <vk_mem_alloc.h>
-
-#ifndef XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE
-#include "plf_hive.h"
-#include <gtl/phmap.hpp>
-#endif
-
 
 export module mo_yanxi.graphic.image_atlas;
 
+import std;
+import mo_yanxi.referenced_ptr;
+
+// Registration, lookup and collection may run concurrently.
+// Stop, move and destruction require exclusive access. Handles and GPU frames
+// must release atlas resources before destruction; registry/device outlive us.
 export import mo_yanxi.graphic.image_atlas.util;
+import mo_yanxi.graphic.image_atlas.storage;
 export import mo_yanxi.graphic.image_region;
 export import mo_yanxi.graphic.image_view_registry;
 export import mo_yanxi.graphic.color;
 export import mo_yanxi.graphic.bitmap;
-
-import mo_yanxi.referenced_ptr;
-import mo_yanxi.meta_programming;
-import mo_yanxi.handle_wrapper;
-import mo_yanxi.allocator2d;
-import mo_yanxi.circular_queue;
-import mo_yanxi.raw_byte_buffer;
-
-
 
 import mo_yanxi.vk;
 import mo_yanxi.vk.util;
@@ -33,8 +26,6 @@ import mo_yanxi.vk.cmd;
 import mo_yanxi.vk.universal_handle;
 
 import mo_yanxi.heterogeneous;
-import mo_yanxi.concurrent.condition_variable_single;
-import mo_yanxi.concurrent.mpsc_queue;
 import mo_yanxi.utility;
 
 export import mo_yanxi.graphic.msdf;
@@ -42,903 +33,512 @@ import mo_yanxi.io.image;
 import mo_yanxi.font;
 import mo_yanxi.cache;
 
-import std;
-
-
-#ifdef XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE
-import <plf_hive.h>;
-import <gtl/phmap.hpp>;
-#endif
-
-
-namespace mo_yanxi::graphic{
-#pragma region PRL_HashMap
-
-struct StringHashEq {
-	using is_transparent = void;
-	static std::size_t operator()(std::string_view sv) noexcept {
-		return gtl::HashState().combine(0, sv);
-	}
-
-	static bool operator()(std::string_view l, std::string_view r) noexcept {
-		return l == r;
-	}
-};
-
-template <typename V>
-using concurrent_node_string_map = gtl::parallel_node_hash_map<
-	std::string, V,
-	StringHashEq, StringHashEq
->;
-
-#pragma endregion
+namespace mo_yanxi::graphic {
 constexpr math::usize2 DefaultTexturePageSize = math::vectors::constant2<std::uint32_t>::base_vec2 * (4096);
 
 using region_type = combined_image_region<size_awared_uv<uniformed_rect_uv>>;
 
-#pragma region LoadSpec
+export struct bitmap_represent {
+    using byte_span = std::span<const std::byte>;
 
-export
-struct bitmap_represent{
-	using byte_span = std::span<const std::byte>;
+    std::variant<byte_span, bitmap> present{};
 
-	std::variant<byte_span, bitmap> present{};
+    [[nodiscard]] constexpr bitmap_represent() = default;
 
-	[[nodiscard]] constexpr bitmap_represent() = default;
+    template <typename T>
+        requires std::constructible_from<decltype(present), T>
+    [[nodiscard]] constexpr explicit(false) bitmap_represent(T &&present)
+        : present(std::forward<T>(present)) {}
 
-	template <typename T>
-		requires std::constructible_from<decltype(present), T>
-	[[nodiscard]] constexpr explicit(false) bitmap_represent(T&& present)
-	: present(std::forward<T>(present)){
-	}
-
-	[[nodiscard]] constexpr byte_span get_bytes() const noexcept{
-		return std::visit([] <typename T>(const T& data){
-			if constexpr(std::same_as<T, bitmap>){
-				const std::span<const bitmap::value_type> s = data.to_span();
-				return byte_span{reinterpret_cast<const std::byte*>(s.data()), s.size_bytes()};
-			} else{
-				return data;
-			}
-		}, present);
-	}
+    [[nodiscard]] constexpr byte_span get_bytes() const noexcept {
+        return std::visit(
+            overload{[](const bitmap &data) { return std::as_bytes(data.to_span()); },
+                     [](const byte_span &data) { return data; }},
+            present);
+    }
 };
 
-export
-struct bitmap_path_load{
-	std::string path{};
+export struct bitmap_path_load {
+    std::string path{};
 
-	[[nodiscard]] math::usize2 get_extent() const{
-		const auto ext = io::image::read_image_extent(path.c_str());
-		if(!ext){
-			throw bad_image_asset{};
-		}
-		return std::bit_cast<math::usize2>(ext.value());
-	}
+    [[nodiscard]] math::usize2 get_extent() const {
+        const auto ext = io::image::read_image_extent(path.c_str());
+        if (!ext) {
+            throw bad_image_asset{};
+        }
+        return std::bit_cast<math::usize2>(ext.value());
+    }
 
-	bitmap_represent operator()(unsigned w, unsigned h, unsigned level) const{
-		return load_bitmap(path);
-	}
+    bitmap_represent operator()(unsigned w, unsigned h, unsigned level) const { return load_bitmap(path); }
 };
 
-export
-struct bitmap_load{
-	bitmap bitmap{};
+export struct bitmap_load {
+    bitmap bitmap{};
 
-	[[nodiscard]] math::usize2 get_extent() const{
-		return bitmap.extent();
-	}
+    [[nodiscard]] math::usize2 get_extent() const { return bitmap.extent(); }
 
-	bitmap_represent operator()(unsigned w, unsigned h, unsigned level) const{
-		if(!bitmap){
-			return bitmap_represent{};
-		}
-		return bitmap.to_byte_span();
-	}
+    bitmap_represent operator()(unsigned w, unsigned h, unsigned level) const {
+        if (!bitmap) {
+            return bitmap_represent{};
+        }
+        return bitmap.to_byte_span();
+    }
 };
 
-export
-struct sdf_load{
-	std::variant<
-		msdf::msdf_generator,
-		msdf::msdf_glyph_generator_crop
-	> generator{};
+export struct sdf_load {
+    std::variant<msdf::msdf_generator, msdf::msdf_glyph_generator_crop> generator{};
 
-	std::optional<math::usize2> extent{};
-	std::uint32_t prov_levels{3};
+    std::optional<math::usize2> extent{};
+    std::uint32_t prov_levels{3};
+    referenced_ptr<const font::font_face_meta> font_meta{};
 
-	[[nodiscard]] math::usize2 get_extent() const {
-		return extent.value_or(std::visit<math::usize2>(overload{
-			[this](const msdf::msdf_generator& generator){
-				const auto sz = generator.get_extent();
+    [[nodiscard]] math::usize2 get_extent() const {
+        if (extent)
+            return *extent;
+        return std::visit<math::usize2>(
+            overload{[this](const msdf::msdf_generator &generator) {
+                         const auto sz = generator.get_extent();
+                         if (!std::isfinite(sz.x) || !std::isfinite(sz.y) || sz.x <= 0 || sz.y <= 0)
+                             throw bad_image_asset{};
 
-				static constexpr math::vec2 minimum{64, 64};
-				static constexpr auto targetRatio = minimum.slope();
-				const auto sourceRatio = sz.slope();
-				const auto scale = std::max(targetRatio < sourceRatio ? minimum.x / sz.x : minimum.y / sz.y, 1.f);
-				return (sz * scale).ceil().as<unsigned>();
-			},
-			[this](const msdf::msdf_glyph_generator_crop& generator){
-				return math::usize2{generator.font_w, generator.font_h};
-			}
-		}, generator));
-	}
+                         static constexpr math::vec2 minimum{64, 64};
+                         static constexpr auto targetRatio = minimum.slope();
+                         const auto sourceRatio = sz.slope();
+                         const auto scale =
+                             std::max(targetRatio < sourceRatio ? minimum.x / sz.x : minimum.y / sz.y, 1.f);
+                         return (sz * scale).ceil().as<unsigned>();
+                     },
+                     [this](const msdf::msdf_glyph_generator_crop &generator) {
+                         return math::usize2{generator.font_w, generator.font_h};
+                     }},
+            generator);
+    }
 
-	bitmap_represent operator()(unsigned w, unsigned h, unsigned level) const{
-		return std::visit<bitmap>([&]<vk::texture_source_prov T>(const T& prov){
-			return prov.operator()(w, h, level);
-		}, generator);
-	}
+    bitmap_represent operator()(unsigned w, unsigned h, unsigned level) const {
+        return std::visit<bitmap>(
+            [&]<vk::texture_source_prov T>(const T &prov) { return prov.operator()(w, h, level); },
+            generator);
+    }
 };
 
-export
-struct image_load_description{
-	std::variant<bitmap_path_load, sdf_load, bitmap_load> raw{};
+export template <bool TrackCompletion> struct basic_image_load_description {
+    static constexpr bool track_completion = TrackCompletion;
+    std::variant<bitmap_path_load, sdf_load, bitmap_load> raw{};
 
-	[[nodiscard]] math::usize2 get_extent() const{
-		return std::visit([](const auto& v){
-			return v.get_extent();
-		}, raw);
-	}
+    [[nodiscard]] math::usize2 get_extent() const {
+        return std::visit([](const auto &v) { return v.get_extent(); }, raw);
+    }
 
-	[[nodiscard]] std::uint32_t get_prov_levels() const noexcept{
-		return std::visit([]<typename T>(const T& t) -> std::uint32_t{
-			if constexpr(std::same_as<T, sdf_load>){
-				return t.prov_levels;
-			} else{
-				return 1;
-			}
-		}, raw);
-	}
+    [[nodiscard]] std::uint32_t get_prov_levels() const noexcept {
+        return std::visit(
+            []<typename T>(const T &t) -> std::uint32_t {
+                if constexpr (std::same_as<T, sdf_load>) {
+                    return t.prov_levels;
+                } else {
+                    return 1;
+                }
+            },
+            raw);
+    }
 
-	[[nodiscard]] bitmap_represent get(unsigned w, unsigned h, unsigned level) const{
-		return std::visit<bitmap_represent>([&]<typename T>(const T& gen){
-			return gen(w, h, level);
-		}, raw);
-	}
+    void write_into(std::span<std::byte> output, unsigned w, unsigned h, unsigned level,
+                    std::pmr::vector<float> &scratch) const {
+        std::visit(
+            [&]<class T>(const T &source) {
+                if constexpr (std::same_as<T, sdf_load>) {
+                    std::visit(
+                        [&](const auto &generator) { generator.write_into(output, w, h, level, scratch); },
+                        source.generator);
+                } else {
+                    auto bitmap = source(w, h, level);
+                    auto bytes = bitmap.get_bytes();
+                    if (bytes.size() != output.size())
+                        throw bad_image_asset{};
+                    std::memcpy(output.data(), bytes.data(), bytes.size());
+                }
+            },
+            raw);
+    }
+
+    [[nodiscard]] bitmap_represent get(unsigned w, unsigned h, unsigned level) const {
+        return std::visit<bitmap_represent>([&]<typename T>(const T &gen) { return gen(w, h, level); }, raw);
+    }
 };
 
-export
-struct allocated_image_load_description{
-	vk::image_handle texture{};
-	std::uint32_t mip_level{};
-	std::uint32_t layer_index{};
+export using image_load_description = basic_image_load_description<false>;
+export using tracked_image_load_description = basic_image_load_description<true>;
 
-	image_load_description desc{};
-	math::urect region{};
+struct allocated_image_load_description {
+    vk::image_handle texture{};
+    std::uint32_t mip_level{};
+    image_load_description desc;
+    math::urect region{};
+    image_lease allocation;
+    std::uint64_t ticket{};
 };
 
-struct texture_allocation_request{
-	VkExtent2D extent;
-	VkClearColorValue clear_color_value;
-	std::atomic<vk::texture*>* done_ptr;
+struct mip_slice {
+    std::size_t offset{};
+    std::size_t size{};
+    math::usize2 extent{};
 };
 
-struct prepared_image_upload{
-	using mip_level_data = raw_vector<std::byte, std::allocator<std::byte>, std::size_t>;
+struct prepared_image_upload {
+    allocated_image_load_description source;
+    std::pmr::vector<std::byte> pixels;
+    unsigned provided_mips{};
+    std::size_t bytes{}; // Zero until the preparation budget has been acquired.
 
-	vk::image_handle texture{};
-	std::uint32_t mip_level{};
-	std::uint32_t layer_index{};
-	math::urect region{};
-	std::vector<mip_level_data> mip_data{};
-
-	prepared_image_upload() = default;
-	prepared_image_upload(const prepared_image_upload&) = delete;
-	prepared_image_upload& operator=(const prepared_image_upload&) = delete;
-	prepared_image_upload(prepared_image_upload&&) = default;
-	prepared_image_upload& operator=(prepared_image_upload&&) = default;
+    explicit prepared_image_upload(std::pmr::memory_resource *memory) : pixels(memory) {}
+    mip_slice mip(unsigned level) const noexcept;
 };
 
-struct async_loader_task{
-	using variant_t = std::variant<allocated_image_load_description, texture_allocation_request>;
-	variant_t task;
+struct texture_allocation_request {
+    VkExtent2D extent{};
+    VkClearColorValue clear{};
+    VkFormat format{VK_FORMAT_R8G8B8A8_UNORM};
+    vk::texture result;
+    std::exception_ptr error;
+    std::atomic_bool completed{false};
+    std::uint64_t ticket{};
 };
-
-#pragma endregion
 
 export struct image_atlas;
-export
-struct image_page;
+export struct image_page;
 
-export
-enum class image_page_usage : std::uint32_t{
-	regular,
-	normal,
-	sdf,
-	msdf,
+export enum class image_page_usage : std::uint32_t { regular, normal, sdf, msdf, sharp_regular };
 
-	sharp_regular
+export using image_page_sampler_indices = std::flat_map<image_page_usage, sampler_descriptor_index>;
+
+struct async_image_loader_cpu_worker {
+    // Keeping the source meta here makes cached FreeType faces independent of
+    // font_manager lifetime. The cache is accessed only by this worker.
+    struct face_entry {
+        referenced_ptr<const font::font_face_meta> meta;
+        font::msdf_handle_wrapper face;
+
+        face_entry(referenced_ptr<const font::font_face_meta> source)
+            : meta(std::move(source)), face(font::font_face_handle{meta->data(), meta.get()}) {}
+    };
+
+    lru_cache<const font::font_face_meta *, face_entry, 4> font_cache;
+    std::pmr::vector<float> scratch;
+    std::jthread thread;
+
+    explicit async_image_loader_cpu_worker(std::pmr::memory_resource *memory) : scratch(memory) {}
+
+    void trim_scratch() {
+        // Reuse normal glyph scratch, but don't retain a huge one-off SVG.
+        if (scratch.capacity() * sizeof(float) > 8 * 1024 * 1024)
+            std::pmr::vector<float>{scratch.get_allocator()}.swap(scratch);
+    }
 };
 
-export
-using image_page_sampler_indices = std::flat_map<image_page_usage, sampler_descriptor_index>;
-
-struct async_image_loader_cpu_worker{
-	lru_cache<const font::font_face_meta*, font::msdf_handle_wrapper, 4> font_cache_;
-	std::jthread work_thread{};
+export struct image_loader_statistics {
+    std::uint64_t accepted;
+    std::uint64_t completed;
+    std::uint64_t unsuccessful;
+    std::uint64_t cancelled;
+    std::uint64_t upload_batches;
+    std::uint64_t uploaded_bytes;
+    std::size_t pending;
+    std::size_t prepared_peak_bytes;
+    std::size_t staging_peak_bytes;
+    std::size_t largest_batch;
 };
 
-[[nodiscard]] inline vk::texture* image_loader_cancelled_texture_token() noexcept{
-	return reinterpret_cast<vk::texture*>(static_cast<std::uintptr_t>(1));
-}
+class async_image_loader {
+    static constexpr std::size_t completion_capacity_ = 4096;
+    static constexpr std::size_t prepared_budget_ = 64 * 1024 * 1024;
+    static constexpr std::size_t staging_budget_ = 128 * 1024 * 1024;
+    static constexpr std::size_t batch_bytes_ = 1024 * 1024;
+    static constexpr std::size_t batch_count_ = 32;
+    static constexpr std::size_t max_inflight_ = 3;
+    static constexpr unsigned max_mip_levels_ = std::numeric_limits<std::uint32_t>::digits;
 
-struct async_image_loader{
-	friend struct image_atlas;
-	friend struct image_page;
+    std::pmr::memory_resource *memory_;
+    vk::queue_submission &submission_;
+    vk::allocator allocator_;
+    vk::command_pool pool_;
+    image_view_registry &registry_;
 
-private:
-	VkQueue working_queue_{};
-	vk::allocator async_allocator_{};
-	vk::command_pool command_pool_{};
-	vk::command_buffer running_command_buffer_{};
-	vk::fence region_fence_{};
-	vk::fence allocation_fence_{};
+    // Admission closes on failure; exit is allowed only after external callers stop.
+    // A jthread stop token cannot represent both phases.
+    std::atomic_bool stopped_{};
+    std::atomic_bool joining_{};
+    std::atomic_uint64_t accepted_{};
+    std::atomic_uint64_t frontier_{};
+    atlas_event completion_event_;
+    atlas_event cpu_event_;
+    atlas_event gpu_event_;
+    atlas_event budget_event_;
+    std::atomic_uint live_cpu_{};
+    std::atomic_size_t outstanding_{};
+    std::atomic_size_t prepared_bytes_{};
 
-	vk::buffer using_buffer_{};
+    std::array<std::atomic_uint64_t, completion_capacity_> completed_tickets_{};
+    std::array<std::optional<prepared_image_upload>, completion_capacity_> tasks_;
+    atlas_queue<prepared_image_upload *, completion_capacity_> loads_;
+    atlas_queue<prepared_image_upload *, completion_capacity_> prepared_;
+    atlas_queue<texture_allocation_request *, completion_capacity_> allocations_;
 
-	std::multimap<VkDeviceSize, vk::buffer> stagings{};
+    mutable std::mutex error_mutex_;
+    std::uint64_t first_error_ticket_{std::numeric_limits<std::uint64_t>::max()};
+    std::exception_ptr first_error_;
+	std::exception_ptr cancellation_{std::make_exception_ptr(image_loader_stopped{})};
 
-	std::mutex load_queue_mutex_{};
-	std::condition_variable load_queue_cond_{};
+    std::atomic_uint64_t completed_{};
+    std::atomic_uint64_t unsuccessful_{};
+    std::atomic_uint64_t cancelled_{};
+    std::atomic_uint64_t upload_batches_{};
+    std::atomic_uint64_t uploaded_bytes_{};
+    std::atomic_size_t prepared_peak_{};
+    std::atomic_size_t staging_peak_{};
+    std::atomic_size_t largest_batch_{};
 
-	std::mutex gpu_queue_mutex_{};
-	ccur::condition_variable_single gpu_queue_cond_{};
+    struct upload_batch {
+        std::optional<vk::buffer_cpu_to_gpu> staging{};
+        vk::command_buffer command{};
+        vk::fence fence{};
+        vk::queue_request request{};
+        VkCommandBufferSubmitInfo command_info{};
+        std::array<prepared_image_upload *, batch_count_> items{};
+        std::size_t count{};
+    };
 
+    std::array<upload_batch, max_inflight_> batches_;
+    std::size_t submitted_batches_{};
+    std::size_t collected_batches_{};
+    std::size_t staging_bytes_{};
+    std::jthread gpu_thread_;
+    std::atomic_bool gpu_exited_{true};
+    std::array<std::optional<async_image_loader_cpu_worker>, 4> workers_;
 
-	circular_queue<texture_allocation_request> alloc_queue{};
-	circular_queue<allocated_image_load_description> load_queue{};
-	ccur::mpsc_queue<prepared_image_upload> prepared_queue_{};
-	std::atomic_uint outstanding_work_count_{0};
-	std::atomic_bool stop_requested_{false};
+    static void peak(std::atomic_size_t &counter, std::size_t value) noexcept {
+        auto previous = counter.load(std::memory_order_relaxed);
+        while (value > previous &&
+               !counter.compare_exchange_weak(previous, value, std::memory_order_relaxed)) {
+        }
+    }
 
-	image_view_registry* image_view_registry_{};
+    std::uint64_t accept();
+    void finish(std::uint64_t ticket, std::exception_ptr error = {}) noexcept;
+    void settle(prepared_image_upload &item, image_load_status status,
+                std::exception_ptr error = {}) noexcept;
+    void cpu_work(unsigned index) noexcept;
+    void gpu_work() noexcept;
+    void prepare(prepared_image_upload &item, unsigned worker);
+    void upload(std::span<prepared_image_upload *> items);
+    void allocate(texture_allocation_request &request);
+    void collect(bool wait);
+    void close() noexcept;
+    void reserve_budget(std::size_t bytes);
+    void release_budget(std::size_t bytes) noexcept;
 
-	std::jthread gpu_thread_{};
-	std::vector<async_image_loader_cpu_worker> cpu_workers_{};
-
-
-	static constexpr unsigned max_cpu_worker_count_ = 4;
-
-	[[nodiscard]] static unsigned calculate_cpu_worker_count() noexcept{
-		const auto hc = std::thread::hardware_concurrency();
-		const auto available = hc > 2 ? hc - 2 : 1u;
-		return std::min(max_cpu_worker_count_, available);
-	}
-
-	void notify_cpu_workers_() noexcept{
-		load_queue_cond_.notify_all();
-	}
-
-	void on_work_item_finished_() noexcept{
-		const auto prev = outstanding_work_count_.fetch_sub(1, std::memory_order::acq_rel);
-		assert(prev > 0);
-		outstanding_work_count_.notify_all();
-	}
-
-	void abandon_work_items_(const std::size_t count) noexcept{
-		if(count == 0)return;
-		const auto prev = outstanding_work_count_.fetch_sub(static_cast<unsigned>(count), std::memory_order::acq_rel);
-		assert(prev >= count);
-		outstanding_work_count_.notify_all();
-	}
-
-	[[nodiscard]] bool stop_requested() const noexcept{
-		return stop_requested_.load(std::memory_order::acquire);
-	}
-
-	static void cancel_texture_wait_(std::atomic<vk::texture*>* done_ptr) noexcept{
-		if(done_ptr == nullptr)return;
-
-		auto* expected = static_cast<vk::texture*>(nullptr);
-		if(done_ptr->compare_exchange_strong(expected, image_loader_cancelled_texture_token(), std::memory_order::acq_rel)){
-			done_ptr->notify_one();
-		}
-	}
-
-	void discard_texture_alloc_queue_(circular_queue<texture_allocation_request>& queue) noexcept{
-		std::size_t discard_count{};
-		queue.for_each([&](auto, texture_allocation_request& request){
-			cancel_texture_wait_(request.done_ptr);
-			++discard_count;
-		});
-		queue.clear();
-		abandon_work_items_(discard_count);
-	}
-
-	void discard_pending_work_() noexcept{
-		{
-			std::lock_guard lock(load_queue_mutex_);
-			const auto discard_count = load_queue.size();
-			load_queue.clear();
-			abandon_work_items_(discard_count);
-		}
-
-		{
-			std::lock_guard lock(gpu_queue_mutex_);
-			discard_texture_alloc_queue_(alloc_queue);
-		}
-
-		auto prepared = prepared_queue_.dump();
-		abandon_work_items_(prepared.size());
-	}
-
-	void request_stop_() noexcept{
-		if(stop_requested_.exchange(true, std::memory_order::acq_rel)){
-			return;
-		}
-		discard_pending_work_();
-		for(auto& worker : cpu_workers_){
-			worker.work_thread.request_stop();
-		}
-		gpu_thread_.request_stop();
-		notify_cpu_workers_();
-		gpu_queue_cond_.notify_one();
-	}
-
-	static void gpu_work_func(std::stop_token stop_token, async_image_loader& self);
-
-	static void cpu_work_func(std::stop_token stop_token, async_image_loader& self, unsigned worker_index);
-
-	[[nodiscard]] std::optional<prepared_image_upload> prepare(allocated_image_load_description&& desc) const;
-
-	void load(prepared_image_upload&& desc);
-
-	void load(const texture_allocation_request& desc);
-
-public:
-	[[nodiscard]] async_image_loader() = default;
-
-	[[nodiscard]] explicit async_image_loader(
-		vk::context_info context,
-		std::uint32_t graphic_family_index,
-		VkQueue working_queue,
-		image_view_registry& image_view_registry
-	);
-
-	[[nodiscard]] registered_image_view register_image_view(
-		VkImageView view,
-		sampler_descriptor_index default_sampler_index,
-		VkImageLayout image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) const{
-		if(image_view_registry_ == nullptr){
-			throw std::runtime_error("image atlas loader has no image view registry");
-		}
-		return image_view_registry_->register_image_view({
-			.view = view,
-			.layout = image_layout,
-			.default_sampler_index = default_sampler_index
-		});
-	}
-
-	[[nodiscard]] bool push(allocated_image_load_description&& desc){
-		if(stop_requested())return false;
-		outstanding_work_count_.fetch_add(1, std::memory_order::acq_rel);
-		{
-			std::lock_guard lock(load_queue_mutex_);
-			if(stop_requested()){
-				abandon_work_items_(1);
-				return false;
-			}
-			load_queue.emplace_back(std::move(desc));
-		}
-		load_queue_cond_.notify_one();
-		return true;
-	}
-
-	[[nodiscard]] bool push(const texture_allocation_request& desc){
-		if(stop_requested()){
-			cancel_texture_wait_(desc.done_ptr);
-			return false;
-		}
-		outstanding_work_count_.fetch_add(1, std::memory_order::acq_rel);
-		{
-			std::lock_guard lock(gpu_queue_mutex_);
-			if(stop_requested()){
-				cancel_texture_wait_(desc.done_ptr);
-				abandon_work_items_(1);
-				return false;
-			}
-			alloc_queue.push_back(desc);
-		}
-		gpu_queue_cond_.notify_one();
-		return true;
-	}
-
-public:
-	void request_stop() noexcept{
-		request_stop_();
-	}
-
-	void wait() const noexcept{
-		if(gpu_thread_.joinable()){
-			auto pending = outstanding_work_count_.load(std::memory_order::acquire);
-			while(pending != 0){
-				outstanding_work_count_.wait(pending, std::memory_order::acquire);
-				pending = outstanding_work_count_.load(std::memory_order::acquire);
-			}
-		}
-		if(region_fence_){
-			region_fence_.wait();
-		}
-	}
-
-	[[nodiscard]] bool is_loading() const noexcept{
-		return outstanding_work_count_.load(std::memory_order::relaxed) != 0;
-	}
-
-	~async_image_loader(){
-		request_stop_();
-		wait();
-	}
+  public:
+    async_image_loader(std::pmr::memory_resource *memory, vk::context_info context, std::uint32_t family,
+                       vk::queue_submission &queue, image_view_registry &registry);
+    ~async_image_loader();
+    void push(allocated_image_load_description item);
+    vk::texture create_texture(VkExtent2D extent, VkClearColorValue clear, VkFormat format);
+    void request_stop() noexcept;
+    void wait() const;
+    bool stop_requested() const noexcept { return stopped_.load(std::memory_order_acquire); }
+    bool is_loading() const noexcept { return outstanding_.load(std::memory_order_acquire) != 0; }
+    image_loader_statistics statistics() const;
+    vk::queue_dispatcher &submissions() const noexcept { return *submission_.owner; }
+    image_view_registry &registry() const noexcept { return registry_; }
+    std::pmr::memory_resource *memory() const noexcept { return memory_; }
 };
 
+// Published exactly once. Map callbacks only obtain a slot, never wait on it.
+template <class T> struct atlas_slot : image_heap_object<atlas_slot<T>> {
+    using image_heap_object<atlas_slot<T>>::image_heap_object;
+    std::optional<T> value;
+    std::exception_ptr error;
+    std::atomic_bool completed{false};
 
-struct image_register_result{
-	allocated_image_region& region;
-	bool inserted;
+    void publish() noexcept {
+        completed.store(true, std::memory_order_release);
+        completed.notify_all();
+    }
 
-	image_register_result(allocated_image_region& region, bool inserted)
-		: region(region),
-		inserted(inserted){
-		region.ref_incr();
-	}
-
-	image_register_result(allocated_image_region& region, bool inserted, std::adopt_lock_t)
-		: region(region),
-		inserted(inserted){
-	}
-
-	~image_register_result(){
-		region.ref_decr();
-	}
-
-	image_register_result(const image_register_result& other) = delete;
-	image_register_result(image_register_result&& other) noexcept = delete;
-	image_register_result& operator=(const image_register_result& other) = delete;
-	image_register_result& operator=(image_register_result&& other) noexcept = delete;
+    T &get(vk::queue_dispatcher &submissions) {
+        if (submissions.is_owner())
+            submissions.wait_until([&] { return completed.load(std::memory_order_acquire); });
+        else
+            completed.wait(false, std::memory_order_acquire);
+        if (error)
+            std::rethrow_exception(error);
+        return *value;
+    }
 };
 
-export
-struct image_page_config{
-	math::usize2 extent{DefaultTexturePageSize};
-	VkClearColorValue clear_color{};
-	VkFormat format{};
-	std::uint32_t margin{4};
-	image_page_usage usage{image_page_usage::regular};
+template <bool Track> struct basic_image_register_result {
+    std::conditional_t<Track, tracked_allocated_image_region, allocated_image_region> region;
+    bool inserted;
 };
 
+using image_register_result = basic_image_register_result<false>;
+
+export struct image_page_config {
+    math::usize2 extent{DefaultTexturePageSize};
+    VkClearColorValue clear_color{};
+    VkFormat format{};
+    std::uint32_t margin{4};
+    image_page_usage usage{image_page_usage::regular};
+};
+
+/** Concurrent registration/find/collection. Metadata is immutable after publish.
+ * Destroy/move the owning atlas only after callers and external borrows stop.
+ */
 struct image_page{
 private:
-	async_image_loader* loader_{};
+	async_image_loader* loader_;
+	image_page_config config_;
+	sampler_descriptor_index sampler_;
+	mutable std::shared_mutex pages_mutex_;
+	std::mutex expansion_mutex_;
+	std::mutex collection_mutex_;
+	std::pmr::vector<referenced_ptr<sub_page>> subpages_;
+	using entry = atlas_slot<allocated_image_region>;
+	atlas_names<referenced_ptr<entry>> regions_;
+	std::pmr::vector<referenced_ptr<entry>> collected_;
+	std::size_t collection_cursor_{};
 
-	std::mutex subpage_mtx_{};
+	std::optional<allocated_image_region> acquire(math::usize2 extent);
 
-	plf::hive<sub_page> subpages_{};
-	std::atomic<vk::texture*> ptr_to_texture_temp_{nullptr};
-	std::atomic<sub_page*> task_post_lock_{};
+	void expand();
 
-	image_page_config config_{};
-	image_page_usage usage_{image_page_usage::regular};
-	sampler_descriptor_index default_sampler_index_{auto_sampler_index};
-
-	concurrent_node_string_map<allocated_image_region> named_image_regions{};
-
-	void register_sub_page_(sub_page& sub_page) const{
-		const auto registered = loader_->register_image_view(sub_page.texture.get_image_view(), default_sampler_index_);
-		sub_page.heap_target_index = registered.image_index;
-		sub_page.preferred_sampler_index = registered.preferred_sampler_index;
-	}
+	allocated_image_region enqueue(image_load_description desc, allocated_image_region region);
 
 public:
-	[[nodiscard]] image_page() = default;
+	image_page(async_image_loader& loader, sampler_descriptor_index sampler, image_page_config config);
+	~image_page();
 
-	//TODO support format spec
+	image_page_usage usage() const noexcept{ return config_.usage; }
+	sampler_descriptor_index default_sampler_index() const noexcept{ return sampler_; }
+	bool matches(const image_page_config& other) const noexcept;
+	void release_names() noexcept{ regions_.clear(); }
 
-	[[nodiscard]] explicit image_page(
-		async_image_loader& loader,
-		sampler_descriptor_index default_sampler_index,
-		const image_page_config& config = {})
-	:
-		loader_(&loader),
-		config_(config),
-		usage_(config.usage),
-		default_sampler_index_(default_sampler_index){
-		if(!loader_->push(texture_allocation_request{
-					.extent = {config_.extent.x, config_.extent.y},
-					.clear_color_value = config_.clear_color,
-					.done_ptr = &ptr_to_texture_temp_
-				})){
-			throw image_loader_stopped{};
+	void assert_released() const noexcept{
+		for(const auto& page : subpages_){
+			page->assert_empty();
+			assert(page.use_count() == 1 &&
+				"release recorded commands and registry snapshots before atlas destruction");
 		}
-
-		sub_page* sub_page = &*subpages_.emplace(config_.extent);
-		ptr_to_texture_temp_.wait(nullptr, std::memory_order::relaxed);
-		auto* texture = ptr_to_texture_temp_.load(std::memory_order::acquire);
-		if(texture == image_loader_cancelled_texture_token()){
-			ptr_to_texture_temp_.store(nullptr, std::memory_order_release);
-			ptr_to_texture_temp_.notify_one();
-			throw image_loader_stopped{};
-		}
-		sub_page->texture = std::move(*texture);
-		ptr_to_texture_temp_.store(nullptr, std::memory_order_release);
-		ptr_to_texture_temp_.notify_one();
-
-		this->register_sub_page_(*sub_page);
-		task_post_lock_.store(sub_page, std::memory_order_release);
-
 	}
 
-private:
-	allocated_image_region async_load(image_load_description&& desc, page_acquire_result&& result) const{
-		if(!loader_->push({
-				.texture = *result.handle,
-				.mip_level = result.handle->get_mip_level(),
-				.layer_index = 0,
-				.desc = std::move(desc),
-				.region = result.region.get_region()
-			})){
-			throw image_loader_stopped{};
-		}
+	allocated_image_region async_allocate(image_load_description desc);
 
-		return std::move(result.region);
+	tracked_allocated_image_region async_allocate(tracked_image_load_description desc){
+		return tracked_allocated_image_region{async_allocate(image_load_description{std::move(desc.raw)})};
 	}
 
-public:
-	[[nodiscard]] image_page_usage usage() const noexcept{
-		return usage_;
-	}
-
-	[[nodiscard]] sampler_descriptor_index default_sampler_index() const noexcept{
-		return default_sampler_index_;
-	}
-
-	/**
-	 * @warning Dont use this interface directly!
-	 * You must save the allocated_image_region to a stable address, other wise use `register_named_region` instead!
-	 *
-	 */
-	allocated_image_region async_allocate(
-		image_load_description&& desc
-	){
-		if(loader_->stop_requested()){
-			throw image_loader_stopped{};
-		}
-
-		const auto extent = desc.get_extent();
-		if(extent.x + config_.margin > config_.extent.x || extent.y + config_.margin > config_.extent.y){
-			throw bad_image_allocation{};
-		}
-
-		while(true){
-			if(loader_->stop_requested()){
-				throw image_loader_stopped{};
-			}
-
-			//TODO optimize the mutex
-			{
-				std::lock_guard _{subpage_mtx_};
-				for(auto& subpass : subpages_){
-					if(auto rst = subpass.acquire(extent, config_.margin)){
-						return async_load(std::move(desc), std::move(rst.value()));
-					}
-				}
-			}
-
-			clear_unused();
-
-			{
-				std::lock_guard _{subpage_mtx_};
-				for(auto& subpass : subpages_){
-					if(auto rst = subpass.acquire(extent, config_.margin)){
-						return async_load(std::move(desc), std::move(rst.value()));
-					}
-				}
-			}
-
-			sub_page* sub_page{};
-			if(task_post_lock_.exchange(nullptr, std::memory_order_relaxed)){
-				try{
-
-					{
-						std::lock_guard _{subpage_mtx_};
-						sub_page = std::to_address(subpages_.emplace(config_.extent));
-					}
-
-
-					if(!loader_->push(texture_allocation_request{
-							.extent = {config_.extent.x, config_.extent.y},
-							.clear_color_value = config_.clear_color,
-							.done_ptr = &ptr_to_texture_temp_
-						})){
-						throw image_loader_stopped{};
-					}
-
-
-					ptr_to_texture_temp_.wait(nullptr, std::memory_order::relaxed);
-					auto* texture = ptr_to_texture_temp_.load(std::memory_order::acquire);
-					if(texture == image_loader_cancelled_texture_token()){
-						ptr_to_texture_temp_.store(nullptr, std::memory_order_release);
-						ptr_to_texture_temp_.notify_one();
-						throw image_loader_stopped{};
-					}
-					sub_page->texture = std::move(*texture);
-					ptr_to_texture_temp_.store(nullptr, std::memory_order_release);
-					ptr_to_texture_temp_.notify_one();
-
-
-					this->register_sub_page_(*sub_page);
-					task_post_lock_.store(&*subpages_.rbegin(), std::memory_order_release);
-					task_post_lock_.notify_all();
-				} catch(...){
-
-					task_post_lock_.store(&*subpages_.rbegin(), std::memory_order_release);
-					task_post_lock_.notify_all();
-					throw;
+	template <class T>
+		requires(std::constructible_from<image_load_description, T> ||
+			std::same_as<std::remove_cvref_t<T>, tracked_image_load_description>)
+	auto register_named_region(std::string_view name, T&& desc, bool protect = false){
+		constexpr bool tracked = std::same_as<std::remove_cvref_t<T>, tracked_image_load_description>;
+		if(loader_->stop_requested()) throw image_loader_stopped{};
+		referenced_ptr<entry> slot;
+		bool inserted = false;
+		const auto hash = regions_.hash(name);
+		regions_.with_submap_m(regions_.subidx(hash), [&](auto& map){
+			if(auto found = map.find(name, hash); found != map.end()){
+				slot = found->second;
+				if(slot->completed.load(std::memory_order_acquire) && slot->value &&
+					slot->value->status() == image_load_status::failed){
+					auto retry = make_image_object<entry>(loader_->memory());
+					found->second = retry;
+					slot = std::move(retry);
+					inserted = true;
 				}
 			} else{
-
-
-				sub_page = task_post_lock_.load(std::memory_order_acquire);
-				while(sub_page == nullptr){
-					if(loader_->stop_requested()){
-						throw image_loader_stopped{};
-					}
-					task_post_lock_.wait(nullptr, std::memory_order_relaxed);
-					sub_page = task_post_lock_.load(std::memory_order_acquire);
-				}
-			}
-
-			if(loader_->stop_requested()){
-				throw image_loader_stopped{};
-			}
-
-			if(auto rst = sub_page->acquire(extent, config_.margin)){
-				return async_load(std::move(desc), std::move(rst.value()));
-			}
-		}
-	}
-
-	template <typename T>
-		requires (std::constructible_from<image_load_description, T>)
-	image_register_result register_named_region(
-		std::string_view name,
-		T&& desc,
-		const bool mark_as_protected = false) {
-
-		allocated_image_region* rst = nullptr;
-
-
-		named_image_regions.if_contains(name, [&](decltype(named_image_regions)::value_type& pair) {
-			rst = &pair.second;
-		});
-
-		if (rst != nullptr) {
-			if (mark_as_protected) rst->set_protected(true);
-			return {*rst, false};
-		}
-
-		auto val = this->async_allocate(image_load_description{std::forward<T>(desc)});
-
-
-		val.ref_incr();
-		if (mark_as_protected) {
-			val.set_protected(true);
-		}
-
-		bool inserted = named_image_regions.try_emplace_l(
-			name,
-			[&](decltype(named_image_regions)::value_type& pair) {
-				rst = &pair.second;
-			},
-			std::move(val)
-		);
-
-		if (inserted) {
-			named_image_regions.if_contains(name, [&](decltype(named_image_regions)::value_type& pair) {
-				rst = &pair.second;
-			});
-			assert(rst != nullptr);
-			return image_register_result{*rst, true, std::adopt_lock};
-		} else {
-			if (mark_as_protected) rst->set_protected(true);
-			assert(rst != nullptr);
-			return {*rst, false};
-		}
-	}
-
-	void clear_unused() noexcept {
-		std::vector<std::string> keys_to_remove;
-
-		named_image_regions.for_each([&](const decltype(named_image_regions)::value_type& pair) {
-			if (pair.second.droppable()) {
-				keys_to_remove.push_back(pair.first);
+				// Construct throwing arguments before GTL reserves an entry.
+				slot = make_image_object<entry>(loader_->memory());
+				map.emplace(std::pmr::string(name, loader_->memory()), slot);
+				inserted = true;
 			}
 		});
-
-		for (const auto& key : keys_to_remove) {
-			named_image_regions.erase_if(key, [](decltype(named_image_regions)::value_type& pair) {
-				return pair.second.check_droppable_and_retire();
-			});
-		}
-	}
-
-	template <typename T>
-	[[nodiscard]] auto* find(this T& self, const std::string_view localName) noexcept {
-		allocated_image_region* rst = nullptr;
-		self.named_image_regions.if_contains(localName, [&](auto& pair) {
-			rst = &pair.second;
-		});
-		return rst;
-	}
-
-	template <typename T>
-	[[nodiscard]] auto& at(this T& self, const std::string_view localName) {
-		allocated_image_region* rst = nullptr;
-		self.named_image_regions.if_contains(localName, [&](auto& pair) {
-			rst = &pair.second;
-		});
-		if (!rst) throw std::out_of_range("Key not found");
-		return *rst;
-	}
-
-	template <typename T>
-	[[nodiscard]] auto& operator[](this T& self, const std::string_view localName){
-		return self.at(localName);
-	}
-
-	~image_page() = default;
-	
-protected:
-	void unlocked_clean_unused_(){
-		auto cur = named_image_regions.begin();
-		while(cur != named_image_regions.end()){
-			auto check = cur->second.check_droppable_and_retire();
-			if(check){
-				cur = named_image_regions.erase(cur);
-			}else{
-				++cur;
+		if(inserted){
+			try{
+				if constexpr(tracked) slot->value.emplace(async_allocate(image_load_description{std::move(desc.raw)}));
+				else slot->value.emplace(async_allocate(image_load_description{std::forward<T>(desc)}));
+			} catch(...){
+				slot->error = std::current_exception();
+				slot->publish();
+				loader_->submissions().notify();
+				regions_.erase_if(name, [&](const auto& pair){ return pair.second == slot; });
+				std::rethrow_exception(slot->error);
 			}
+			if(protect) (void)slot->value->set_protected(true);
+			slot->publish();
+			loader_->submissions().notify();
 		}
+		auto result = slot->get(loader_->submissions());
+		if(protect) (void)result.set_protected(true);
+		if constexpr(tracked)
+			return basic_image_register_result<true>{
+					tracked_allocated_image_region{std::move(result)},
+					inserted
+				};
+		else return image_register_result{std::move(result), inserted};
 	}
 
-	void drop(){
-		for (auto& region : named_image_regions | std::views::values){
-			region.set_protected(false);
-		}
+	void clear_unused(bool full = true);
 
-		unlocked_clean_unused_();
+	borrowed_image_region find(std::string_view name) const{
+		referenced_ptr<entry> slot;
+		regions_.if_contains(name, [&](const auto& pair){ slot = pair.second; });
+		return slot ? borrowed_image_region{slot->get(loader_->submissions())} : borrowed_image_region{};
 	}
+
+	borrowed_image_region at(std::string_view name) const{
+		auto result = find(name);
+		if(!result) throw std::out_of_range("image region not found");
+		return result;
+	}
+
+	borrowed_image_region operator[](std::string_view name) const{ return at(name); }
 };
 
-export
-struct image_atlas_config{
+export struct image_atlas_config{
 	vk::context_info ctx_info{};
 	std::uint32_t graphic_family_index{};
-	VkQueue loader_working_queue{};
+	vk::queue_submission* submission_queue{};
 	image_view_registry* image_view_registry{};
 	image_page_sampler_indices page_sampler_indices{};
 };
 
-
+/** Runtime calls may run concurrently; stop/move/destruction are exclusive.
+ * wait_load() waits the captured submission prefix. All external resource
+ * references must be released before destruction.
+ */
 struct image_atlas{
 private:
-	std::unique_ptr<async_image_loader> async_image_loader_{};
-	image_page_sampler_indices page_sampler_indices_{};
-	string_hash_map<image_page> pages{};
-
-	[[nodiscard]] static image_view_registry& checked_image_view_registry_(image_view_registry* registry){
-		if(registry == nullptr){
-			throw std::invalid_argument("image atlas config requires an image view registry");
-		}
-		return *registry;
-	}
-
-	[[nodiscard]] sampler_descriptor_index sampler_index_for_usage_(image_page_usage usage) const{
-		const auto itr = page_sampler_indices_.find(usage);
-		if(itr == page_sampler_indices_.end()){
-			return auto_sampler_index;
-		}
-		return itr->second;
-	}
+	struct state;
+	std::unique_ptr<state> state_;
 
 public:
-	[[nodiscard]] image_atlas() = default;
+	image_atlas();
+	explicit image_atlas(image_atlas_config config);
+	~image_atlas();
 
-	[[nodiscard]] explicit image_atlas(image_atlas_config config) :
-	async_image_loader_{std::make_unique<async_image_loader>(
-		config.ctx_info,
-		config.graphic_family_index,
-		config.loader_working_queue,
-		checked_image_view_registry_(config.image_view_registry))},
-	page_sampler_indices_{std::move(config.page_sampler_indices)}{
-		auto& image_view_registry = checked_image_view_registry_(config.image_view_registry);
-		for(const auto sampler_index : page_sampler_indices_ | std::views::values){
-			if(sampler_index != auto_sampler_index && !image_view_registry.contains_sampler(sampler_index)){
-				throw std::invalid_argument("image atlas page sampler mapping contains an unregistered sampler");
-			}
-		}
-	}
+	image_atlas(const image_atlas&) = delete;
+	image_atlas& operator=(const image_atlas&) = delete;
+	image_atlas(image_atlas&&) noexcept;
+	image_atlas& operator=(image_atlas&& other) noexcept;
 
-	image_page& create_image_page(
-		const std::string_view name,
-		const image_page_config& config = {}){
-		const auto default_sampler_index = sampler_index_for_usage_(config.usage);
-		auto [itr, inserted] = pages.try_emplace(name, *async_image_loader_, default_sampler_index, config);
-		if(!inserted && itr->second.usage() != config.usage){
-			throw std::invalid_argument("image page already exists with a different usage");
-		}
-		return itr->second;
-	}
-
-	image_page& operator[](const std::string_view name){
-		if(auto itr = pages.find(name); itr != pages.end()){
-			return itr->second;
-		}
-		throw std::out_of_range("image page not found; use create_image_page with an explicit image_page_config::usage");
-	}
-
-	void request_stop() noexcept{
-		async_image_loader_->request_stop();
-		wait_load();
-	}
-
-	void wait_load() const noexcept{
-		async_image_loader_->wait();
-	}
-
-	[[nodiscard]] bool is_loading() const noexcept{
-		return async_image_loader_->is_loading();
-	}
-
-	void clean_unused() noexcept{
-		for(auto& page : pages | std::views::values){
-			page.clear_unused();
-		}
-	}
-
-	template <typename T>
-	[[nodiscard]] image_page* find_page(this T& self, const std::string_view name) noexcept{
-		return self.pages.try_find(name);
-	}
-
-	template <typename T>
-	allocated_image_region* find(this T& self, const std::string_view name_category_local) noexcept{
-		const auto [category, localName] = splitKey(name_category_local);
-		if(const auto page = self.find_page(category)){
-			return page->find(localName);
-		}
-
-		return nullptr;
-	}
-
-	template <typename T>
-	allocated_image_region& at(this T& self, const std::string_view name_category_local){
-		const auto [category, localName] = splitKey(name_category_local);
-		if(const auto page = self.find_page(category)){
-			return *page->find(localName);
-		}
-
-
-		throw std::out_of_range("Undefined Region Name");
-	}
-
-
-private:
-	static std::pair<std::string_view, std::string_view> splitKey(const std::string_view name){
-		const auto pos = name.find('.');
-		const std::string_view category = name.substr(0, pos);
-		const std::string_view localName = name.substr(pos + 1);
-
-		return {category, localName};
-	}
-
-public:
-	image_atlas(const image_atlas& other) = delete;
-	image_atlas(image_atlas&& other) noexcept = default;
-	image_atlas& operator=(const image_atlas& other) = delete;
-	image_atlas& operator=(image_atlas&& other) noexcept = default;
-
-	~image_atlas() = default;
+	image_page& create_image_page(std::string_view name, const image_page_config& config = {});
+	image_page* find_page(std::string_view name) const;
+	image_page& operator[](std::string_view name) const;
+	borrowed_image_region find(std::string_view name) const;
+	borrowed_image_region at(std::string_view name) const;
+	void request_stop() noexcept;
+	void wait_load() const;
+	bool is_loading() const noexcept;
+	image_loader_statistics statistics() const;
+	void clean_unused();
 };
-
-}
+} // namespace mo_yanxi::graphic

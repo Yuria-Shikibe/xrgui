@@ -33,7 +33,7 @@ MY_POP_IGNORE_MODULE_INCLUDE_WARNING
 }
 
 
-auto& load(mo_yanxi::graphic::image_page& page, std::string&& name, mo_yanxi::graphic::sdf_load&& task){
+auto load(mo_yanxi::graphic::image_page& page, std::string&& name, mo_yanxi::graphic::sdf_load&& task){
 	return page.register_named_region(std::move(name), std::move(task), true).region;
 }
 
@@ -44,12 +44,12 @@ void generate_default_shapes(graphic::image_atlas& image_atlas){
 	auto& atlas = image_atlas;
 	auto& page = atlas.create_image_page("ui", {.usage = graphic::image_page_usage::msdf});
 
-	auto& line = load(page, "line", {
+	auto line = load(page, "line", {
 			graphic::msdf::msdf_generator{graphic::msdf::create_capsule(32, 16)},
 			math::usize2{80u, 64u}, 2
 		});
 
-	auto& side_bar = load(page,
+	auto side_bar = load(page,
 		"side_bar",
 		graphic::sdf_load{
 			graphic::msdf::msdf_generator{svgs::icons::side_bar_svg, true, true}, std::nullopt, 3
@@ -81,7 +81,7 @@ void load_default_icons(graphic::image_atlas& image_atlas){
 
 #define LOAD_ICON(name, orient_contours) \
 	{ \
-	auto& i = load(page, COMBINE(name), \
+	auto i = load(page, COMBINE(name), \
 	graphic::sdf_load{graphic::msdf::msdf_generator{std::string(svgs::icons::basic:: name##_svg), true, orient_contours}, math::usize2{64u, 64u}, 3}); \
 	builtin_page.insert(assets::builtin::shape_id:: name, i);	\
 	}

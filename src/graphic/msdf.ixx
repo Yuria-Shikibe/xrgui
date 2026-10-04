@@ -51,6 +51,26 @@ export
 	double range = sdf_image_range
 );
 
+export void write_shape_into(std::span<std::byte> output, unsigned width, unsigned height,
+    const svg_info& shape, double range, unsigned border, std::span<float> scratch);
+export void write_glyph_into(std::span<std::byte> output, unsigned width, unsigned height,
+    msdfgen::FontHandle* face, msdfgen::GlyphIndex code, unsigned border,
+    double font_w, double font_h, double range, std::span<float> scratch);
+
+export template<class Allocator>
+void write_shape_into(std::span<std::byte> output, unsigned width, unsigned height,
+    const svg_info& shape, double range, unsigned border, std::vector<float, Allocator>& scratch) {
+    scratch.resize(std::size_t(width) * height * 3);
+    write_shape_into(output, width, height, shape, range, border, std::span<float>{scratch});
+}
+export template<class Allocator>
+void write_glyph_into(std::span<std::byte> output, unsigned width, unsigned height,
+    msdfgen::FontHandle* face, msdfgen::GlyphIndex code, unsigned border,
+    double font_w, double font_h, double range, std::vector<float, Allocator>& scratch) {
+    scratch.resize(std::size_t(width) * height * 3);
+    write_glyph_into(output, width, height, face, code, border, font_w, font_h, range, std::span<float>{scratch});
+}
+
 enum struct msdf_generator_state{
 	done,
 	path,
@@ -79,6 +99,14 @@ public:
 
 	[[nodiscard]] msdf_generator(std::string str, bool is_memory_data = false, bool orient_contours = false, double range = sdf_image_range, int border = sdf_image_border);
 
+    template<class Allocator>
+    void write_into(std::span<std::byte> output, unsigned w, unsigned h, unsigned level, std::vector<float, Allocator>& scratch) const {
+        scratch.resize(std::size_t(w) * h * 3);
+        const auto scale = 1u << level;
+        auto b = static_cast<unsigned>(border) / scale;
+        if (b * 2 >= w || b * 2 >= h) b = 0;
+        write_shape_into(output, w, h, get_shape(), math::max(range / double(scale), 0.25), b, scratch);
+    }
 	bitmap operator ()(const unsigned w, const unsigned h, const unsigned mip_lv) const{
 		auto scl = 1u << mip_lv;
 		auto b = border / scl;

@@ -221,13 +221,13 @@ struct font_manager{
 private:
 	graphic::image_page* fontPage{};
 
-	string_hash_map<font_face_meta> metas{};
+	string_hash_map<referenced_ptr<const font_face_meta>> metas{};
 
 	basic_string_hash_map<family_name_t, font_family> families{};
 
 	font_family* default_family{};
-	using resolve_cache_t = gtl::parallel_flat_hash_map<resolve_key, resolved_codepoint>;
-	using glyph_drawable_cache_t = gtl::parallel_flat_hash_map<atlas_glyph_key, bool>;
+	using resolve_cache_t = gtl::parallel_flat_hash_map_m<resolve_key, resolved_codepoint>;
+	using glyph_drawable_cache_t = gtl::parallel_flat_hash_map_m<atlas_glyph_key, bool>;
 	resolve_cache_t resolve_cache_{};
 	glyph_drawable_cache_t glyph_drawable_cache_{};
 
@@ -375,16 +375,16 @@ public:
 	[[nodiscard]] std::optional<glyph_borrow> borrow_glyph_region(font_face_handle& handle, glyph_index_t gid){
 		const atlas_glyph_key key{handle.get_source(), gid};
 
-		bool* cached_drawable = nullptr;
+		bool cached_drawable = true;
 		glyph_drawable_cache_.if_contains(key, [&](glyph_drawable_cache_t::value_type& value){
-			cached_drawable = &value.second;
+			cached_drawable = value.second;
 		});
-		if(cached_drawable != nullptr && !*cached_drawable){
+		if(!cached_drawable){
 			return std::nullopt;
 		}
 
 		auto name = make_glyph_region_name(handle.get_source(), gid);
-		if(auto* region = page().find(name)){
+		if(auto region = page().find(name)){
 			if(auto borrowed = region->make_universal_borrow<glyph_texture_region>()){
 				return std::move(*borrowed);
 			}
@@ -532,11 +532,13 @@ public:
 	template <typename Path>
 		requires (std::constructible_from<font_face_meta, const Path&>)
 	const font_face_meta& register_meta(std::string_view familyName, const Path& path){
-		return register_meta(familyName, font_face_meta{path});
+		return *metas.insert_or_assign(familyName,
+			referenced_ptr<const font_face_meta>{std::in_place, path}).first->second;
 	}
 
 	const font_face_meta& register_meta(std::string_view familyName, font_face_meta meta){
-		return metas.insert_or_assign(familyName, std::move(meta)).first->second;
+		return *metas.insert_or_assign(familyName,
+			referenced_ptr<const font_face_meta>{std::in_place, std::move(meta)}).first->second;
 	}
 
 	[[nodiscard]] styled_font_face_view use_family(const font_family* identity, font_style style = font_style::normal){

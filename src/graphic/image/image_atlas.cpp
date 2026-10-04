@@ -1,350 +1,335 @@
 module;
-
 #include <vulkan/vulkan.h>
 #include <vk_mem_alloc.h>
 #include <cassert>
 #include <cstring>
-
 module mo_yanxi.graphic.image_atlas;
-
-import mo_yanxi.vk.cmd;
 import mo_yanxi.platform.thread;
 import mo_yanxi.log;
+namespace mo_yanxi::graphic {
 
-namespace mo_yanxi::graphic{
-void async_image_loader::gpu_work_func(std::stop_token stop_token, async_image_loader& self) try {
-	circular_queue<texture_allocation_request> texture_alloc_queue{};
-
-	while (true) {
-		texture_alloc_queue.clear();
-
-		{
-			std::unique_lock lock(self.gpu_queue_mutex_);
-
-			self.gpu_queue_cond_.wait(lock, [&]{
-				return stop_token.stop_requested() || !self.alloc_queue.empty() || !self.prepared_queue_.empty();
-			});
-
-
-			if (!self.alloc_queue.empty()) {
-				std::ranges::swap(texture_alloc_queue, self.alloc_queue);
-			}
-		}
-
-		if (stop_token.stop_requested()) {
-			self.discard_texture_alloc_queue_(texture_alloc_queue);
-			self.discard_pending_work_();
-			break;
-		}
-
-		while(auto request = texture_alloc_queue.try_retrieve_front()){
-			if(stop_token.stop_requested()){
-				async_image_loader::cancel_texture_wait_(request->done_ptr);
-				self.on_work_item_finished_();
-				self.discard_texture_alloc_queue_(texture_alloc_queue);
-				self.discard_pending_work_();
-				break;
-			}
-
-			self.load(*request);
-			self.on_work_item_finished_();
-		}
-
-		if(stop_token.stop_requested()){
-			break;
-		}
-
-		while(auto prepared = self.prepared_queue_.try_consume()){
-			if(stop_token.stop_requested()){
-				self.on_work_item_finished_();
-				self.discard_pending_work_();
-				break;
-			}
-			self.load(std::move(*prepared));
-			self.on_work_item_finished_();
-		}
-
-		if(stop_token.stop_requested()){
-			break;
-		}
-	}
-
-	self.region_fence_.wait();
-} catch(...){
-	log::error({"ImageAtlas"}, "GPU loader thread exceptionally exited");
-	throw;
+mip_slice prepared_image_upload::mip(unsigned level) const noexcept {
+    mip_slice result;
+    const auto footprint = source.allocation->footprint;
+    for (unsigned current = 0; current <= level; ++current) {
+        result.offset += result.size;
+        result.extent = {std::max(1u, footprint.x >> current), std::max(1u, footprint.y >> current)};
+        result.size = std::size_t(result.extent.x) * result.extent.y * 4;
+        if (current >= provided_mips)
+            result.size -= std::size_t(std::max(1u, source.region.width() >> current)) *
+                           std::max(1u, source.region.height() >> current) * 4;
+    }
+    return result;
 }
 
-void async_image_loader::cpu_work_func(std::stop_token stop_token, async_image_loader& self, unsigned worker_index) try {
-	auto& worker = self.cpu_workers_[worker_index];
-	while (true) {
-		allocated_image_load_description item{};
-
-		{
-			std::unique_lock lock(self.load_queue_mutex_);
-
-			self.load_queue_cond_.wait(lock, [&]{
-				return !self.load_queue.empty() || stop_token.stop_requested();
-			});
-
-			if (stop_token.stop_requested() && self.load_queue.empty()) {
-				break;
-			}
-
-			item = std::move(self.load_queue.front());
-			self.load_queue.pop_front();
-		}
-
-		if(stop_token.stop_requested()){
-			self.on_work_item_finished_();
-			break;
-		}
-
-		if(auto* sdf = std::get_if<sdf_load>(&item.desc.raw)){
-			std::visit([&](auto& gen){
-				using T = std::decay_t<decltype(gen)>;
-				if constexpr(std::same_as<T, msdf::msdf_glyph_generator_crop>){
-					if(const auto* meta = gen.meta){
-						auto* cached = worker.font_cache_.get(meta);
-						if(cached == nullptr){
-							worker.font_cache_.emplace(meta, font::msdf_handle_wrapper{font::font_face_handle{meta->data(), meta}});
-							cached = worker.font_cache_.get(meta);
-						}
-						if(cached != nullptr){
-							gen.msdf_face = cached->msdf_handle;
-						}
-					}
-				}
-			}, sdf->generator);
-		}
-
-		auto prepared = self.prepare(std::move(item));
-		if(!prepared){
-			self.on_work_item_finished_();
-			break;
-		}
-
-		if(stop_token.stop_requested()){
-			self.on_work_item_finished_();
-			break;
-		}
-
-		self.prepared_queue_.push(std::move(*prepared));
-		self.gpu_queue_cond_.notify_one();
-	}
-} catch(...){
-	log::error({"ImageAtlas"}, "CPU worker {} exceptionally exited", worker_index);
-	throw;
+std::uint64_t async_image_loader::accept() {
+    for (;;) {
+        const auto epoch = completion_event_.observe();
+        if (stop_requested())
+            throw image_loader_stopped{};
+        auto accepted = accepted_.load(std::memory_order_relaxed);
+        if (accepted - frontier_.load(std::memory_order_acquire) < completion_capacity_) {
+            if (accepted == std::numeric_limits<std::uint64_t>::max())
+                throw std::length_error("atlas ticket exhausted");
+            if (accepted_.compare_exchange_weak(accepted, accepted + 1, std::memory_order_acq_rel)) {
+                outstanding_.fetch_add(1, std::memory_order_relaxed);
+                return accepted + 1;
+            }
+        } else if (submission_.owner->is_owner())
+            submission_.owner->wait_until([&] {
+                return stop_requested() ||
+                       accepted_.load(std::memory_order_relaxed) - frontier_.load(std::memory_order_acquire) <
+                           completion_capacity_;
+            });
+        else
+            completion_event_.wait(epoch);
+    }
+}
+void async_image_loader::finish(std::uint64_t ticket, std::exception_ptr error) noexcept {
+    if (error) {
+        std::lock_guard lock(error_mutex_);
+        if (ticket < first_error_ticket_) {
+            first_error_ticket_ = ticket;
+            first_error_ = error;
+        }
+        unsuccessful_.fetch_add(1, std::memory_order_relaxed);
+        try {
+            std::rethrow_exception(error);
+        } catch (const image_loader_stopped &) {
+            cancelled_.fetch_add(1, std::memory_order_relaxed);
+        } catch (...) {
+        }
+    }
+    completed_.fetch_add(1, std::memory_order_relaxed);
+    outstanding_.fetch_sub(1, std::memory_order_release);
+    completed_tickets_[ticket % completion_capacity_].store(ticket, std::memory_order_release);
+    auto front = frontier_.load(std::memory_order_acquire);
+    while (front < accepted_.load(std::memory_order_acquire) &&
+           completed_tickets_[(front + 1) % completion_capacity_].load(std::memory_order_acquire) ==
+               front + 1) {
+        if (frontier_.compare_exchange_weak(front, front + 1, std::memory_order_acq_rel))
+            ++front;
+    }
+    completion_event_.notify();
+    submission_.owner->notify();
+}
+void async_image_loader::reserve_budget(std::size_t bytes) {
+    for (;;) {
+        auto epoch = budget_event_.observe();
+        if (stop_requested())
+            throw image_loader_stopped{};
+        auto current = prepared_bytes_.load(std::memory_order_relaxed);
+        if (current == 0 || (bytes <= prepared_budget_ && current <= prepared_budget_ - bytes)) {
+            if (prepared_bytes_.compare_exchange_weak(current, current + bytes, std::memory_order_acq_rel)) {
+                peak(prepared_peak_, current + bytes);
+                return;
+            }
+        } else
+            budget_event_.wait(epoch);
+    }
+}
+void async_image_loader::release_budget(std::size_t bytes) noexcept {
+    prepared_bytes_.fetch_sub(bytes, std::memory_order_release);
+    budget_event_.notify();
+}
+void async_image_loader::settle(prepared_image_upload &item, image_load_status status,
+                                std::exception_ptr error) noexcept {
+    const auto ticket = item.source.ticket;
+    const auto reserved = item.bytes;
+    item.source.allocation->complete(status, error);
+    tasks_[ticket % completion_capacity_].reset();
+    if (reserved)
+        release_budget(reserved);
+    finish(ticket, std::move(error));
 }
 
-
-std::optional<prepared_image_upload> async_image_loader::prepare(allocated_image_load_description&& desc) const{
-		if(stop_requested()){
-			return std::nullopt;
-		}
-
-		static constexpr std::uint32_t max_prov = 3;
-
-		const auto mipmap_level = std::min(std::min(max_prov, desc.mip_level), desc.desc.get_prov_levels());
-		assert(mipmap_level > 0);
-
-		prepared_image_upload prepared{};
-		prepared.texture = std::move(desc.texture);
-		prepared.mip_level = desc.mip_level;
-		prepared.layer_index = desc.layer_index;
-		prepared.region = desc.region;
-		prepared.mip_data.reserve(mipmap_level);
-
-		for(std::uint32_t mip_lv = 0; mip_lv < mipmap_level; ++mip_lv){
-			if(stop_requested()){
-				return std::nullopt;
-			}
-
-			const auto scl = 1u << mip_lv;
-			const VkExtent2D extent{desc.region.width() / scl, desc.region.height() / scl};
-			auto bitmap = desc.desc.get(extent.width, extent.height, mip_lv);
-			if(stop_requested()){
-				return std::nullopt;
-			}
-			auto bytes = bitmap.get_bytes();
-			prepared_image_upload::mip_level_data level_data{};
-			level_data.resize_and_overwrite(bytes.size(), [bytes](std::byte* data, std::size_t, std::size_t requested_size) noexcept{
-				if(requested_size != 0){
-					std::memcpy(data, bytes.data(), requested_size);
-				}
-				return requested_size;
-			});
-			prepared.mip_data.push_back(std::move(level_data));
-		}
-
-		return std::move(prepared);
-	}
-
-	void async_image_loader::load(prepared_image_upload&& desc){
-		if(stop_requested())return;
-
-		static constexpr VkDeviceSize cahnnel_size = 4;
-
-		const auto mipmap_level = static_cast<std::uint32_t>(desc.mip_data.size());
-		assert(mipmap_level > 0);
-		VkDeviceSize maximumsize = desc.region.area();
-		maximumsize = vk::get_mipmap_pixels(maximumsize, mipmap_level);
-		maximumsize *= cahnnel_size;
-
-		vk::buffer buffer{};
-		if(auto itr = stagings.lower_bound(maximumsize); itr != stagings.end()){
-			buffer = std::move(stagings.extract(itr).mapped());
-		}else{
-			constexpr VkDeviceSize chunk_size = 256;
-			auto ceil = std::max(std::bit_ceil(maximumsize * 2), chunk_size * chunk_size * mipmap_level);
-			if(ceil > 2048 * 2048 * cahnnel_size){
-				ceil = chunk_size * (maximumsize / chunk_size + (maximumsize % chunk_size != 0));
-			}
-			buffer = vk:: buffer{
-				async_allocator_,
-				{
-					.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-					.size = ceil,
-					.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-				}, {
-					.usage = VMA_MEMORY_USAGE_CPU_TO_GPU,
-				}
-			};
-		}
-
-		vk::command_buffer command_buffer{command_pool_.obtain()};
-
-		{
-			vk::scoped_recorder scoped_recorder{command_buffer};
-			{
-				VkDeviceSize off{};
-				for(std::uint32_t mip_lv = 0; mip_lv < mipmap_level; ++mip_lv){
-					if(stop_requested())return;
-
-					const auto& level_data = desc.mip_data[mip_lv];
-					(void)vk::buffer_mapper{buffer}.load_range(
-						std::span<const std::byte>{level_data.data(), level_data.size()},
-						static_cast<std::ptrdiff_t>(off));
-					off += static_cast<VkDeviceSize>(level_data.size());
-				}
-			}
-
-			if(stop_requested())return;
-
-			vk::cmd::generate_mipmaps(command_buffer, desc.texture.image, buffer, {
-									  static_cast<std::int32_t>(desc.region.src.x),
-										  static_cast<std::int32_t>(desc.region.src.y), desc.region.width(),
-										  desc.region.height()
-								  }, desc.mip_level, mipmap_level, desc.layer_index, 1);
-		}
-
-		if(stop_requested())return;
-
-		region_fence_.wait_and_reset();
-		vk::cmd::submit_command(working_queue_, command_buffer, region_fence_);
-
-		running_command_buffer_ = std::move(command_buffer);
-
-
-		if(auto sz = using_buffer_.get_size(); sz > 0){
-			stagings.insert({sz, std::exchange(using_buffer_, std::move(buffer))});
-		}else{
-			using_buffer_ = std::move(buffer);
-		}
-
-
-		if(stagings.size() > 16){
-			//TODO since stagings have fixed capacity, use array instead
-			//TODO better resource recycle, LRU?
-			stagings.clear();
-		}
-
-	}
-
-	void async_image_loader::load(const texture_allocation_request& desc){
-		if(stop_requested()){
-			cancel_texture_wait_(desc.done_ptr);
-			return;
-		}
-
-		vk::command_buffer command_buffer{command_pool_.obtain()};
-		vk::texture texture{async_allocator_, desc.extent};
-
-		if(stop_requested()){
-			cancel_texture_wait_(desc.done_ptr);
-			return;
-		}
-
-		{
-			vk::scoped_recorder scoped_recorder{command_buffer};
-			vk::cmd::clear_color(
-				command_buffer,
-				texture.get_image(),
-				desc.clear_color_value,
-				{
-					.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-					.baseMipLevel = 0,
-					.levelCount = texture.get_mip_level(),
-					.baseArrayLayer = 0,
-					.layerCount = texture.get_layers()
-				},
-				VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-				VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-				VK_ACCESS_NONE,
-				VK_ACCESS_NONE,
-				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-			);
-		}
-
-		if(stop_requested()){
-			cancel_texture_wait_(desc.done_ptr);
-			return;
-		}
-
-		vk::cmd::submit_command(working_queue_, command_buffer, allocation_fence_);
-		allocation_fence_.wait_and_reset();
-
-		if(stop_requested()){
-			cancel_texture_wait_(desc.done_ptr);
-			return;
-		}
-
-		desc.done_ptr->store(std::addressof(texture), std::memory_order_release);
-		desc.done_ptr->notify_one();
-		desc.done_ptr->wait(std::addressof(texture), std::memory_order_relaxed);
-
-	}
-
-	async_image_loader::async_image_loader(
-		vk::context_info context,
-		std::uint32_t graphic_family_index,
-		VkQueue working_queue,
-		image_view_registry& image_view_registry):
-		working_queue_{working_queue},
-		async_allocator_(vk::allocator(context, VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT)),
-		command_pool_(context.device, graphic_family_index, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT),
-		region_fence_(context.device, true),
-		allocation_fence_(context.device, false),
-		image_view_registry_(&image_view_registry){
-		const auto cpu_worker_count = calculate_cpu_worker_count();
-		cpu_workers_.reserve(cpu_worker_count);
-		for(unsigned i = 0; i < cpu_worker_count; ++i){
-			auto& worker = cpu_workers_.emplace_back();
-			worker.work_thread = std::jthread([](std::stop_token stop_token, async_image_loader& self, unsigned worker_index){
-				cpu_work_func(std::move(stop_token), self, worker_index);
-			}, std::ref(*this), i);
-			platform::set_thread_attributes(worker.work_thread, {
-				.name = std::format("xrgui image cpu worker {}", i),
-				.priority = platform::thread_priority::high
-			});
-		}
-
-		gpu_thread_ = std::jthread([](std::stop_token stop_token, async_image_loader& self){
-			gpu_work_func(std::move(stop_token), self);
-		}, std::ref(*this));
-		platform::set_thread_attributes(gpu_thread_, {
-			.name = "xrgui image gpu thread",
-			.priority = platform::thread_priority::high
-		});
-	}
+void async_image_loader::push(allocated_image_load_description source) {
+    const auto ticket = accept();
+    auto &slot = tasks_[ticket % completion_capacity_];
+    assert(!slot);
+    try {
+        source.ticket = ticket;
+        auto &item = slot.emplace(memory_);
+        item.source = std::move(source);
+        loads_.push(&item);
+    } catch (...) {
+        slot.reset();
+        finish(ticket, std::current_exception());
+        throw;
+    }
+    cpu_event_.notify();
 }
+
+vk::texture async_image_loader::create_texture(VkExtent2D extent, VkClearColorValue clear, VkFormat format) {
+    texture_allocation_request request;
+    request.extent = extent;
+    request.clear = clear;
+    request.format = format;
+    request.ticket = accept();
+    allocations_.push(&request);
+    gpu_event_.notify();
+    for (;;) {
+        const auto epoch = completion_event_.observe();
+        if (request.completed.load(std::memory_order_acquire))
+            break;
+        if (submission_.owner->is_owner())
+            submission_.owner->wait_until([&] { return request.completed.load(std::memory_order_acquire); });
+        else
+            completion_event_.wait(epoch);
+    }
+    if (request.error)
+        std::rethrow_exception(request.error);
+    return std::move(request.result);
+}
+
+void async_image_loader::close() noexcept {
+    stopped_.store(true, std::memory_order_release);
+    cpu_event_.notify();
+    gpu_event_.notify();
+    budget_event_.notify();
+    completion_event_.notify();
+    submission_.owner->notify();
+}
+
+void async_image_loader::request_stop() noexcept {
+    // External callers have stopped. Internal failures close admission but do
+    // not join: workers remain available to drain already accepted producers.
+    close();
+    joining_.store(true, std::memory_order_release);
+    cpu_event_.notify();
+    gpu_event_.notify();
+    if (submission_.owner->is_owner())
+        submission_.owner->wait_until([&] { return live_cpu_.load(std::memory_order_acquire) == 0; });
+    for (auto &worker : workers_)
+        if (worker && worker->thread.joinable())
+            worker->thread.join();
+    gpu_event_.notify();
+    if (gpu_thread_.joinable()) {
+        if (submission_.owner->is_owner())
+            submission_.owner->wait_until([&] { return gpu_exited_.load(std::memory_order_acquire); });
+        gpu_thread_.join();
+    }
+    assert(outstanding_.load(std::memory_order_relaxed) == 0);
+    assert(accepted_.load(std::memory_order_relaxed) == frontier_.load(std::memory_order_relaxed));
+    assert(prepared_bytes_.load(std::memory_order_relaxed) == 0);
+}
+
+async_image_loader::~async_image_loader() {
+    request_stop();
+}
+
+void async_image_loader::wait() const {
+    const auto target = accepted_.load(std::memory_order_acquire);
+    for (;;) {
+        auto epoch = completion_event_.observe();
+        if (frontier_.load(std::memory_order_acquire) >= target)
+            break;
+        if (submission_.owner->is_owner())
+            submission_.owner->wait_until(
+                [&] { return frontier_.load(std::memory_order_acquire) >= target; });
+        else
+            completion_event_.wait(epoch);
+    }
+    std::lock_guard lock(error_mutex_);
+    if (first_error_ && first_error_ticket_ <= target)
+        std::rethrow_exception(first_error_);
+}
+image_loader_statistics async_image_loader::statistics() const {
+    return {accepted_.load(),       completed_.load(),      unsuccessful_.load(), cancelled_.load(),
+            upload_batches_.load(), uploaded_bytes_.load(), outstanding_.load(),  prepared_peak_.load(),
+            staging_peak_.load(),   largest_batch_.load()};
+}
+async_image_loader::async_image_loader(std::pmr::memory_resource *memory, vk::context_info context,
+                                       std::uint32_t family, vk::queue_submission &queue,
+                                       image_view_registry &registry)
+    : memory_(memory), submission_(queue), allocator_(context),
+      pool_(context.device, family, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT), registry_(registry) {
+    for (auto &batch : batches_) {
+        batch.command = pool_.obtain();
+        batch.fence = vk::fence{context.device, false};
+    }
+    const auto hc = std::thread::hardware_concurrency();
+    const auto count = std::min(4u, hc > 2 ? hc - 2 : 1u);
+    for (unsigned i = 0; i < count; ++i)
+        workers_[i].emplace(memory_);
+    try {
+        gpu_exited_.store(false, std::memory_order_relaxed);
+        gpu_thread_ = std::jthread([this] {
+            gpu_work();
+            gpu_exited_.store(true, std::memory_order_release);
+            submission_.owner->notify();
+        });
+        platform::set_thread_attributes(gpu_thread_, {.name = "xrgui image gpu thread"});
+        for (unsigned i = 0; i < count; ++i) {
+            live_cpu_.fetch_add(1, std::memory_order_relaxed);
+            try {
+                workers_[i]->thread = std::jthread([this, i] { cpu_work(i); });
+            } catch (...) {
+                live_cpu_.fetch_sub(1);
+                throw;
+            }
+            platform::set_thread_attributes(workers_[i]->thread,
+                                            {.name = std::format("xrgui image cpu {}", i)});
+        }
+    } catch (...) {
+        request_stop();
+        throw;
+    }
+}
+void async_image_loader::prepare(prepared_image_upload &result, unsigned index) {
+    auto &source = result.source;
+    if (auto *sdf = std::get_if<sdf_load>(&source.desc.raw)) {
+        if (auto *glyph = std::get_if<msdf::msdf_glyph_generator_crop>(&sdf->generator)) {
+            if (!sdf->font_meta)
+                throw bad_image_asset{};
+            auto &cache = workers_[index]->font_cache;
+            auto *cached = cache.get(sdf->font_meta.get());
+            if (!cached) {
+                cache.emplace(sdf->font_meta.get(),
+                              async_image_loader_cpu_worker::face_entry{sdf->font_meta});
+                cached = cache.get(sdf->font_meta.get());
+            }
+            glyph->msdf_face = cached->face.msdf_handle;
+        }
+    }
+    result.pixels.resize(result.bytes);
+    for (unsigned level = 0; level < result.source.mip_level; ++level) {
+        if (stop_requested())
+            throw image_loader_stopped{};
+        const auto slice = result.mip(level);
+        auto output = std::span{result.pixels}.subspan(slice.offset, slice.size);
+        const auto width = std::max(1u, source.region.width() >> level);
+        const auto height = std::max(1u, source.region.height() >> level);
+        const auto &padding = source.allocation->page->padding;
+        const auto fill = [&](std::span<std::byte> bytes) {
+            if (padding == std::array<std::byte, 4>{})
+                std::memset(bytes.data(), 0, bytes.size());
+            else
+                for (std::size_t at = 0; at < bytes.size(); at += 4)
+                    std::memcpy(bytes.data() + at, padding.data(), 4);
+        };
+        if (level < result.provided_mips) {
+            source.desc.write_into(output.first(std::size_t(width) * height * 4), width, height, level,
+                                   workers_[index]->scratch);
+            // Expand rows backwards in-place; no per-mip bitmap or scratch copy.
+            for (unsigned row = height; row-- > 0;) {
+                auto line =
+                    output.subspan(std::size_t(row) * slice.extent.x * 4, std::size_t(slice.extent.x) * 4);
+                if (slice.extent.x != width)
+                    std::memmove(line.data(), output.data() + std::size_t(row) * width * 4,
+                                 std::size_t(width) * 4);
+                fill(line.subspan(std::size_t(width) * 4));
+            }
+            fill(output.subspan(std::size_t(height) * slice.extent.x * 4));
+        } else
+            fill(output); // Clear reused padding, then GPU blits fill the interior.
+    }
+    source.desc = {};
+    workers_[index]->trim_scratch();
+}
+void async_image_loader::cpu_work(unsigned index) noexcept {
+    for (;;) {
+        const auto epoch = cpu_event_.observe();
+        prepared_image_upload *item{};
+        if (!loads_.try_dequeue(item)) {
+            if (joining_.load(std::memory_order_acquire))
+                break;
+            cpu_event_.wait(epoch);
+            continue;
+        }
+        try {
+            const auto &source = item->source;
+            item->provided_mips = std::min(source.mip_level, source.desc.get_prov_levels());
+            if (!item->provided_mips || source.mip_level > max_mip_levels_)
+                throw bad_image_asset{};
+            const auto footprint = source.allocation->footprint;
+            if (std::uint64_t(footprint.x) * footprint.y >
+                std::numeric_limits<std::size_t>::max() / (4 * max_mip_levels_))
+                throw bad_image_asset{};
+            const auto last = item->mip(source.mip_level - 1);
+            const auto bytes = last.offset + last.size;
+            if (!bytes)
+                throw bad_image_asset{};
+            reserve_budget(bytes);
+            item->bytes = bytes;
+            prepare(*item, index);
+            prepared_.push(item);
+            gpu_event_.notify();
+        } catch (...) {
+            auto error = std::current_exception();
+            workers_[index]->trim_scratch();
+            auto status = image_load_status::failed;
+            try {
+                std::rethrow_exception(error);
+            } catch (const image_loader_stopped &) {
+                status = image_load_status::cancelled;
+            } catch (...) {
+            }
+            settle(*item, status, error);
+        }
+    }
+    live_cpu_.fetch_sub(1, std::memory_order_release);
+    gpu_event_.notify();
+    submission_.owner->notify();
+}
+} // namespace mo_yanxi::graphic

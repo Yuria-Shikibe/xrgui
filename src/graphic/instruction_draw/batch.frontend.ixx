@@ -108,7 +108,8 @@ private:
 	data_entry_group data_group_per_draw_call_info_{};
 	mo_yanxi::graphic::image_view_registry* image_view_registry_{};
 
-	contiguous_draw_list* current_group{};
+	referenced_ptr<const image_registry_snapshot> registry_snapshot_;
+    contiguous_draw_list* current_group{};
 
 
 	std::uint32_t get_expected_instruction_capacity() const noexcept{
@@ -131,6 +132,7 @@ public:
 	}
 
 	void clear() noexcept{
+		registry_snapshot_.reset();
 		submit_groups_.clear();
 		section_events_.clear();
 		current_group = nullptr;
@@ -156,7 +158,9 @@ public:
 		section_events_.clear();
 	}
 
-	void end_rendering(){
+	const referenced_ptr<const image_registry_snapshot>& registry_snapshot() const noexcept { return registry_snapshot_; }
+
+    void end_rendering(){
 		current_group->finalize();
 
 		if(current_group->empty()){
@@ -169,6 +173,7 @@ public:
 		}
 
 		assert(image_view_registry_ != nullptr);
+        registry_snapshot_ = image_view_registry_->snapshot();
 
 		const auto submit_group_subrange = get_valid_submit_groups();
 
@@ -180,7 +185,16 @@ public:
 				default :{
 					auto& gen = *std::launder(reinterpret_cast<primitive_generic*>(payload));
 					if(gen.image){
-						gen.image = image_view_registry_->resolve_binding(gen.image);
+						if (gen.image.image_index & atlas_token_bit) {
+                            const auto* resource = registry_snapshot_->regions.find(gen.image.image_index);
+                            if (!resource) {
+                                gen.mode.value |= 0x80000000U; // transparent pending image; CPU-only token removed below
+                                gen.image = {};
+                            } else {
+                                gen.image.image_index = resource->physical_index;
+                                gen.image = registry_snapshot_->resolve_binding(gen.image);
+                            }
+                        } else gen.image = registry_snapshot_->resolve_binding(gen.image);
 					}
 
 					switch(head.type){

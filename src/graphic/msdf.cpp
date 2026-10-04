@@ -443,98 +443,58 @@ msdfgen::Shape process_nsvg_basic(NSVGimage* svgimage, msdfgen::Shape& final_sha
 namespace mo_yanxi::graphic::msdf{
 
 
-void write_to_bitmap(bitmap& bitmap, const msdfgen::Bitmap<float, 3>& region){
-	for(unsigned y = 0; y < bitmap.height(); ++y){
-		for(unsigned x = 0; x < bitmap.width(); ++x){
-			auto& bit = bitmap[x, y];
-			bit.r = math::round<std::uint8_t>(
-				region(x, y)[0] * static_cast<float>(std::numeric_limits<std::uint8_t>::max()));
-			bit.g = math::round<std::uint8_t>(
-				region(x, y)[1] * static_cast<float>(std::numeric_limits<std::uint8_t>::max()));
-			bit.b = math::round<std::uint8_t>(
-				region(x, y)[2] * static_cast<float>(std::numeric_limits<std::uint8_t>::max()));
-			bit.a = std::numeric_limits<std::uint8_t>::max();
-		}
-	}
+static void write_msdf_pixels(std::span<std::byte> output, std::span<const float> scratch) {
+    for (std::size_t i = 0; i < output.size() / 4; ++i) {
+        const color_bits pixel{math::round<std::uint8_t>(scratch[3*i] * 255.f),
+            math::round<std::uint8_t>(scratch[3*i+1] * 255.f), math::round<std::uint8_t>(scratch[3*i+2] * 255.f), 255};
+        std::memcpy(output.data() + i * sizeof(pixel), &pixel, sizeof(pixel));
+    }
 }
-
-void write_to_bitmap(bitmap& bitmap, const msdfgen::Bitmap<float, 1>& region){
-	for(unsigned y = 0; y < bitmap.height(); ++y){
-		for(unsigned x = 0; x < bitmap.width(); ++x){
-			auto& bit = bitmap[x, y];
-			bit.r = bit.g = bit.b = math::round<std::uint8_t>(
-				region(x, y)[0] * static_cast<float>(std::numeric_limits<std::uint8_t>::max()));
-			bit.a = std::numeric_limits<std::uint8_t>::max();
-		}
-	}
+void write_shape_into(std::span<std::byte> output, unsigned width, unsigned height,
+    const svg_info& shape, double range, unsigned border, std::span<float> scratch) {
+    if (output.size() != std::size_t(width) * height * 4) throw std::invalid_argument("MSDF destination extent");
+    if (!width || !height || width > unsigned(std::numeric_limits<int>::max()) || height > unsigned(std::numeric_limits<int>::max()) || border >= (width + 1) / 2 || border >= (height + 1) / 2 ||
+        !std::isfinite(shape.size.x) || !std::isfinite(shape.size.y) || shape.size.x <= 0 || shape.size.y <= 0)
+        throw std::invalid_argument("MSDF shape extent");
+    const auto bound = shape.shape.getBounds();
+    const auto sx = double(width - border * 2) / shape.size.x;
+    const auto sy = double(height - border * 2) / shape.size.y;
+    const msdfgen::Projection projection(msdfgen::Vector2(sx, -sy),
+        msdfgen::Vector2(double(border) / sx, -bound.t - bound.b - double(border) / sy));
+    if (scratch.size() < std::size_t(width) * height * 3) throw std::invalid_argument("MSDF scratch extent");
+    msdfgen::BitmapRef<float, 3> target{scratch.data(), int(width), int(height)};
+    msdfgen::generateMSDF(target, shape.shape, msdfgen::SDFTransformation{projection, msdfgen::Range{range}},
+        msdfgen::MSDFGeneratorConfig{true, msdfgen::ErrorCorrectionConfig{}});
+    msdfgen::simulate8bit(target); write_msdf_pixels(output, scratch);
 }
-
-bitmap msdf::load_shape(
-	const svg_info& shape,
-	unsigned w,
-	unsigned h,
-	double range, int border){
-	bitmap bitmap = {w + border * 2, h + border * 2};
-	const auto bound = shape.shape.getBounds();
-	const double width = shape.size.x;
-	const double height = shape.size.y;
-
-	const auto scale = bitmap.extent().sub(border * 2, border * 2).as<double>().copy().div(width, height);
-
-	const msdfgen::Projection projection(
-		msdfgen::Vector2(scale.x, -scale.y),
-		msdfgen::Vector2{
-			+(static_cast<double>(border)) / scale.x,
-			-bound.t - bound.b - (static_cast<double>(border)) / scale.y
-		}
-	);
-
-	msdfgen::Bitmap<float, 3> fbitmap(bitmap.width(), bitmap.height());
-	msdfgen::generateMSDF(fbitmap, shape.shape, msdfgen::SDFTransformation{projection, msdfgen::Range{range}},
-		msdfgen::MSDFGeneratorConfig{
-			true, msdfgen::ErrorCorrectionConfig{}
-		});
-
-	msdfgen::simulate8bit(fbitmap);
-	write_to_bitmap(bitmap, fbitmap);
-	return bitmap;
+void write_glyph_into(std::span<std::byte> output, unsigned width, unsigned height,
+    msdfgen::FontHandle* face, msdfgen::GlyphIndex code, unsigned border,
+    double font_w, double font_h, double range, std::span<float> scratch) {
+    if (output.size() != std::size_t(width) * height * 4) throw std::invalid_argument("MSDF destination extent");
+    msdfgen::Shape shape;
+    if (!msdfgen::loadGlyph(shape, face, code, msdfgen::FONT_SCALING_EM_NORMALIZED)) {
+        std::ranges::fill(output, std::byte{}); return;
+    }
+    shape.orientContours(); shape.normalize();
+    const auto bound = shape.getBounds();
+    msdfgen::edgeColoringByDistance(shape, 3.);
+    if (scratch.size() < std::size_t(width) * height * 3) throw std::invalid_argument("MSDF scratch extent");
+    msdfgen::BitmapRef<float, 3> target{scratch.data(), int(width), int(height)};
+    const msdfgen::SDFTransformation transform(msdfgen::Projection(msdfgen::Vector2(font_w, -font_h),
+        msdfgen::Vector2(-bound.l + double(border) / font_w, -bound.t - double(border) / font_h)), msdfgen::Range(range));
+    msdfgen::generateMSDF(target, shape, transform);
+    msdfgen::simulate8bit(target); write_msdf_pixels(output, scratch);
 }
-
-bitmap msdf::load_glyph(
-	msdfgen::FontHandle* face, msdfgen::GlyphIndex code,
-	unsigned target_w, unsigned target_h, int border,
-	double font_w, double font_h,
-	double range){
-	msdfgen::Shape shape;
-	if(msdfgen::loadGlyph(shape, face, code, msdfgen::FONT_SCALING_EM_NORMALIZED)){
-		bitmap bitmap = {target_w + border * 2, target_h + border * 2};
-
-		shape.orientContours();
-		shape.normalize();
-
-		const auto bound = shape.getBounds();
-		const math::vector2 scale{font_w, font_h};
-
-		msdfgen::edgeColoringByDistance(shape, 3.);
-		msdfgen::Bitmap<float, 3> msdf(bitmap.width(), bitmap.height());
-
-		const auto offx = -bound.l + static_cast<double>(border) / scale.x;
-		const auto offy = -bound.t - static_cast<double>(border) / scale.y;
-
-		const msdfgen::SDFTransformation t(
-			msdfgen::Projection(
-				msdfgen::Vector2{scale.x, -scale.y},
-				msdfgen::Vector2(offx, offy)
-			), msdfgen::Range(range));
-
-		msdfgen::generateMSDF(msdf, shape, t);
-		msdfgen::simulate8bit(msdf);
-
-		write_to_bitmap(bitmap, msdf);
-		return bitmap;
-	}
-
-	return {target_w + border * 2, target_h + border * 2};
+bitmap msdf::load_shape(const svg_info& shape, unsigned w, unsigned h, double range, int border) {
+    bitmap result{w + border * 2, h + border * 2}; std::vector<float> scratch;
+    write_shape_into({reinterpret_cast<std::byte*>(result.data()), result.size_bytes()}, result.width(), result.height(), shape, range, border, scratch);
+    return result;
+}
+bitmap msdf::load_glyph(msdfgen::FontHandle* face, msdfgen::GlyphIndex code,
+    unsigned w, unsigned h, int border, double font_w, double font_h, double range) {
+    bitmap result{w + border * 2, h + border * 2}; std::vector<float> scratch;
+    write_glyph_into({reinterpret_cast<std::byte*>(result.data()), result.size_bytes()}, result.width(), result.height(), face, code, border, font_w, font_h, range, scratch);
+    return result;
 }
 
 svg_info handle_nanosvg(NSVGimage* svg_image, bool orientContours){

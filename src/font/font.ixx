@@ -30,6 +30,7 @@ import <msdfgen/msdfgen-ext.h>;
 #endif
 
 import std;
+export import mo_yanxi.referenced_ptr;
 
 namespace mo_yanxi::font{
 export constexpr inline math::vec2 font_draw_expand{graphic::msdf::sdf_image_border, graphic::msdf::sdf_image_border};
@@ -58,6 +59,8 @@ export struct library : exclusive_handle<FT_Library>{
 };
 
 inline FT_Library global_free_type_lib_handle;
+inline std::mutex face_lifetime_mutex;
+inline std::size_t live_faces{};
 
 union U{
 	library owner_free_type_lib;
@@ -77,6 +80,7 @@ extern U u;
 */
 export
 inline void initialize(FT_Library externals = nullptr){
+	std::lock_guard lock(face_lifetime_mutex);
 	if(global_free_type_lib_handle){
 		throw std::runtime_error{"Duplicate Freetype library initialization"};
 	}
@@ -91,6 +95,8 @@ inline void initialize(FT_Library externals = nullptr){
 
 export
 inline bool terminate() noexcept{
+	std::lock_guard lock(face_lifetime_mutex);
+	assert(live_faces == 0 && "FreeType library must outlive all font faces");
 	if(!global_free_type_lib_handle) return false;
 	global_free_type_lib_handle = nullptr;
 	if(u.owner_free_type_lib){
@@ -207,7 +213,7 @@ export struct font_face_meta;
 namespace mo_yanxi::graphic::msdf{
 
 struct msdf_glyph_generator_base{
-	//no lock to this face sine image loads from the same thread
+	// The loader replaces meta with a face owned exclusively by its CPU worker.
 	union{
 		/**
 		 * @brief specify on create
@@ -240,6 +246,13 @@ struct msdf_glyph_generator_crop : msdf_glyph_generator_base{
 	: msdf_glyph_generator_base{base}, code(code){
 	}
 
+    template<class Allocator>
+    void write_into(std::span<std::byte> output, unsigned w, unsigned h, unsigned level, std::vector<float, Allocator>& scratch) const {
+        const auto scale = 1u << level;
+        auto b = static_cast<unsigned>(border) / scale;
+        if (b * 2 >= w || b * 2 >= h) b = 0;
+        write_glyph_into(output, w, h, msdf_face, code, b, double(font_w) / scale, double(font_h) / scale, range / scale, scratch);
+    }
 	bitmap operator()(const unsigned w, const unsigned h, const unsigned mip_lv) const{
 		auto scl = 1 << mip_lv;
 		auto b = border / scl;
@@ -282,11 +295,19 @@ struct font_face_handle : exclusive_handle<FT_Face>{
 private:
 	exclusive_handle_member<const font_face_meta*> origin_meta{};
 
+	void release_face() noexcept{
+		if(!handle) return;
+		std::lock_guard lock(face_lifetime_mutex);
+		assert(live_faces != 0);
+		if(FT_Done_Face(std::exchange(handle, nullptr))) std::terminate();
+		--live_faces;
+	}
+
 public:
 	[[nodiscard]] font_face_handle() = default;
 
 	~font_face_handle(){
-		if(handle) check(FT_Done_Face(handle));
+		release_face();
 	}
 
 	[[nodiscard]] bool is_bold() const noexcept {
@@ -297,28 +318,41 @@ public:
 		return handle && (handle->style_flags & FT_STYLE_FLAG_ITALIC) != 0;
 	}
 	// 从内存加载，注意 data 必须在 handle 生命周期内有效
-	explicit font_face_handle(std::span<const std::byte> data, const font_face_meta* meta, const FT_Long index = 0) : origin_meta(meta){
-		auto lib = get_ft_lib();
+	explicit font_face_handle(std::span<const std::byte> data, const font_face_meta* meta, const FT_Long index = 0,
+        FT_Library lib = get_ft_lib()) : origin_meta(meta){
+		std::lock_guard lock(face_lifetime_mutex);
+		assert(lib);
 		check(FT_New_Memory_Face(lib,
 			reinterpret_cast<const FT_Byte*>(data.data()),
 			static_cast<FT_Long>(data.size()),
 			index,
 			&handle));
+		++live_faces;
 		// msdfgen 采用 FreeType 句柄
 	}
 
 	font_face_handle(const font_face_handle& other) = delete;
 	font_face_handle(font_face_handle&& other) noexcept = default;
 	font_face_handle& operator=(const font_face_handle& other) = delete;
-	font_face_handle& operator=(font_face_handle&& other) noexcept = default;
+	font_face_handle& operator=(font_face_handle&& other) noexcept{
+        if(this != &other){
+            release_face();
+            handle = std::exchange(other.handle, nullptr);
+            origin_meta = std::move(other.origin_meta);
+        }
+        return *this;
+    }
 
 	const font_face_meta* get_source() const noexcept{
 		return origin_meta;
 	}
 
 	explicit font_face_handle(const char* path, const FT_Long index = 0){
+		std::lock_guard lock(face_lifetime_mutex);
 		auto lib = get_ft_lib();
+		assert(lib);
 		check(FT_New_Face(lib, path, index, &handle));
+		++live_faces;
 	}
 
 	[[nodiscard]] std::string_view get_family_name() const noexcept{
@@ -543,22 +577,31 @@ private:
 
 /**
  * @brief 字体元数据 (Read-Only)
- * 仅包含文件数据，多线程共享，不包含任何 Handle。
+ * 拥有字体文件数据和只读样式查询句柄；各 worker 单独创建字形生成句柄。
  */
-export struct font_face_meta {
+export struct font_face_meta : referenced_object_atomic {
 private:
 	std::vector<std::byte> font_data_{};
 
-	// 这是一个专门给 Loading Thread 使用的 Handle。
-	// 因为 Loading Thread 是单例/串行的，所以这里存放一个实例是安全的。
-	// 它的初始化在 Meta 创建时完成（通常在主线程），之后仅由 Loading Thread 读取/使用。
+	// Only immutable style metadata is read from this face after construction.
+    // Atlas CPU workers create independent faces from font_data_.
 	font_face_handle loader_handle_{};
 
 public:
 	font_face_meta() = default;
 
+	font_face_meta(const font_face_meta&) = delete;
+	font_face_meta& operator=(const font_face_meta&) = delete;
+	font_face_meta& operator=(font_face_meta&&) = delete;
+
+	// Only unpublished values may be moved into their final, reference-counted storage.
+	font_face_meta(font_face_meta&& other) noexcept
+		: font_data_(std::move(other.font_data_)), loader_handle_(std::move(other.loader_handle_)) {
+		assert(other.ref_count() == 0);
+	}
+
 	explicit font_face_meta(std::vector<std::byte> data) : font_data_(std::move(data)) {
-		// 在 Meta 创建时，立即为加载线程初始化一个专用的 Handle
+		// Initialize the metadata face; atlas workers never share this handle.
 		// 注意：这里传 nullptr 给 meta 参数，防止递归引用，且 loader handle 不需要回溯
 		loader_handle_ = font_face_handle(font_data_, nullptr);
 	}

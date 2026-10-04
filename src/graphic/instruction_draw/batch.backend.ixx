@@ -8,7 +8,7 @@ module;
 #include <mo_yanxi/adapted_attributes.hpp>
 
 export module mo_yanxi.graphic.g2d.batch.backend.vulkan;
-
+import std;
 export import mo_yanxi.graphic.g2d.batch.common;
 export import mo_yanxi.graphic.g2d.batch.frontend;
 import mo_yanxi.vk;
@@ -17,7 +17,7 @@ import mo_yanxi.vk.sync_processor;
 import mo_yanxi.vk.util;
 import mo_yanxi.type_register;
 import mo_yanxi.raw_byte_buffer;
-import std;
+
 
 namespace mo_yanxi::graphic::g2d{
 
@@ -200,7 +200,7 @@ template <typename T>
 }
 
 struct section_upload_command_context{
-	vk::cmd::dependency_gen dependency{};
+	vk::cmd::barrier_batch dependency{};
 	std::vector<std::uint32_t> timelines{};
 	std::vector<VkDeviceSize> buffer_offsets{};
 
@@ -1113,10 +1113,11 @@ struct frame_resource{
 
 		// 2. 更新 Graphics (VS-PS) 动态描述符
 		{
-			if(image_view_registry.texture_records().size() > max_texture_descriptor_count){
+            const auto& registry = *host_ctx.registry_snapshot();
+			if(registry.images.size() > max_texture_descriptor_count){
 				throw std::length_error("image view registry texture descriptors exceed UI descriptor array capacity");
 			}
-			if(image_view_registry.sampler_records().size() > max_sampler_descriptor_count){
+			if(registry.samplers.size() > max_sampler_descriptor_count){
 				throw std::length_error("image view registry sampler descriptors exceed UI descriptor array capacity");
 			}
 
@@ -1126,40 +1127,18 @@ struct frame_resource{
 			gfx_mapper.set_element_at(0, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_primitive_data.get_address(), buffer_primitive_data.get_size());
 			gfx_mapper.set_element_at(1, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_timelines.get_address(), resolve_info.timelines.size() * sizeof(std::uint32_t));
 
-			const auto current_generation = image_view_registry.dirty_generation();
-			if(synced_descriptor_generation != current_generation){
-				for(const auto& dirty_slot : image_view_registry.dirty_texture_slots()){
-					if(dirty_slot.generation <= synced_descriptor_generation){
-						continue;
-					}
-					const auto& texture_record = image_view_registry.texture_record_at(dirty_slot.slot);
-					gfx_mapper.set_element_at(
-						texture_binding_index,
-						dirty_slot.slot,
-						VkDescriptorImageInfo{
-							.sampler = VK_NULL_HANDLE,
-							.imageView = texture_record.view,
-							.imageLayout = texture_record.layout
-						},
-						VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
-				}
-				for(const auto& dirty_slot : image_view_registry.dirty_sampler_slots()){
-					if(dirty_slot.generation <= synced_descriptor_generation){
-						continue;
-					}
-					const auto& sampler_record = image_view_registry.sampler_record_at(dirty_slot.slot);
-					gfx_mapper.set_element_at(
-						sampler_binding_index,
-						dirty_slot.slot,
-						VkDescriptorImageInfo{
-							.sampler = sampler_record.sampler,
-							.imageView = VK_NULL_HANDLE,
-							.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED
-						},
-						VK_DESCRIPTOR_TYPE_SAMPLER);
-				}
-				synced_descriptor_generation = current_generation;
-			}
+            if (synced_descriptor_generation != registry.generation) {
+                registry.images.changed_since(synced_descriptor_generation, [&](std::uint32_t slot, const auto& record) {
+                    if (!record.view) return; // Retired indices are never reused or sampled.
+                    gfx_mapper.set_element_at(texture_binding_index, slot,
+                        VkDescriptorImageInfo{VK_NULL_HANDLE, record.view, record.layout}, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+                });
+                registry.samplers.changed_since(synced_descriptor_generation, [&](std::uint32_t slot, const auto& record) {
+                    gfx_mapper.set_element_at(sampler_binding_index, slot,
+                        VkDescriptorImageInfo{record.sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}, VK_DESCRIPTOR_TYPE_SAMPLER);
+                });
+                synced_descriptor_generation = registry.generation;
+            }
 
 			VkDeviceSize cur_offset{};
 			for(const auto& [i, entry] : host_ctx.get_data_group_vertex_info().entries | std::views::enumerate){
