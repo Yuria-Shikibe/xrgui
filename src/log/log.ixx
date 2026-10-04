@@ -77,6 +77,58 @@ export
 }
 
 export
+[[nodiscard]] inline std::string simplify_function_name(const std::string_view signature){
+	// Only compiler modifier keywords are removable. Other reserved identifiers
+	// can name intrinsics, library functions, namespaces, or actual types.
+	constexpr std::string_view modifiers[]{
+		"__cdecl", "__stdcall", "__fastcall", "__thiscall", "__vectorcall",
+		"__clrcall", "__ptr32", "__ptr64", "__restrict", "__restrict__", "__unaligned"
+	};
+	const auto is_word = [](const unsigned char c){
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			|| (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 0x80;
+	};
+	const auto is_space = [](const char c){ return c == ' ' || c == '\t'; };
+	std::string result;
+	result.reserve(signature.size());
+	for(std::size_t offset = 0; offset < signature.size();){
+		// MSVC wraps local scopes in `...'; neither quote carries identity.
+		if(signature[offset] == '`' || signature[offset] == '\''){
+			++offset;
+			continue;
+		}
+		if(signature.substr(offset, 2) == "::"){
+			result += '.';
+			offset += 2;
+			continue;
+		}
+		if(!is_word(static_cast<unsigned char>(signature[offset]))){
+			result += signature[offset++];
+			continue;
+		}
+		const auto begin = offset;
+		while(offset < signature.size() && is_word(static_cast<unsigned char>(signature[offset]))){
+			++offset;
+		}
+		const auto word = signature.substr(begin, offset - begin);
+		if(std::ranges::find(modifiers, word) == std::end(modifiers)){
+			result += word;
+			continue;
+		}
+		if(offset < signature.size() && is_space(signature[offset])){
+			while(offset < signature.size() && is_space(signature[offset])){
+				++offset;
+			}
+		} else{
+			while(!result.empty() && is_space(result.back())){
+				result.pop_back();
+			}
+		}
+	}
+	return result;
+}
+
+export
 struct site{
 	std::string_view category;
 	std::source_location location;
@@ -114,13 +166,14 @@ namespace impl{
 	return start;
 }
 
-[[nodiscard]] constexpr std::string_view short_file_name(const std::string_view file_name) noexcept{
-	const auto pos = file_name.find_last_of("/\\");
-	if(pos == std::string_view::npos){
-		return file_name;
+[[nodiscard]] inline std::string source_path_text(const std::string_view file_name){
+	std::string path{file_name};
+	std::ranges::replace(path, '\\', '/');
+	constexpr std::string_view root{MO_YANXI_LOG_SOURCE_ROOT};
+	if(path.starts_with(root)){
+		path.erase(0, root.size());
 	}
-
-	return file_name.substr(pos + 1);
+	return path;
 }
 
 [[nodiscard]] inline std::string elapsed_time_text(const std::chrono::steady_clock::duration elapsed){
@@ -172,11 +225,9 @@ namespace impl{
 
 [[nodiscard]] inline std::string location_text(const std::source_location& location){
 	return std::format(
-		"{}:{}:{} in {}",
-		short_file_name(location.file_name()),
-		location.line(),
-		location.column(),
-		location.function_name());
+		"{}:{}",
+		source_path_text(location.file_name()),
+		location.line());
 }
 
 [[nodiscard]] inline std::string stacktrace_text(){
@@ -195,13 +246,12 @@ namespace impl{
 		const auto line = entry.source_line();
 		if(!file.empty() && line != 0){
 			result += std::format(
-				"    #{:02} {}:{} {}",
+				"  #{} {}:{}",
 				index,
-				short_file_name(file),
-				line,
-				entry.description());
+				source_path_text(file),
+				line);
 		} else{
-			result += std::format("    #{:02} {}", index, entry.description());
+			result += std::format("  #{} {}", index, simplify_function_name(entry.description()));
 		}
 	}
 
@@ -258,18 +308,52 @@ export
 class file_sink final : public sink{
 private:
 	std::ofstream output_;
+	std::mutex mutex_{};
+	std::condition_variable_any wake_{};
+	std::jthread flush_thread_{};
+
+	void flush_checked() noexcept{
+		try{
+			output_.flush();
+		} catch(const std::exception& exception){
+			std::cerr << "Failed to flush log file: " << exception.what() << '\n';
+			std::terminate();
+		}
+	}
 
 public:
-	[[nodiscard]] explicit file_sink(const std::filesystem::path& path)
+	[[nodiscard]] explicit file_sink(
+		const std::filesystem::path& path,
+		const std::chrono::milliseconds flush_interval = std::chrono::seconds{1})
 		: output_{path, std::ios::app}{
 		if(!output_){
 			throw std::runtime_error{std::format("failed to open log file '{}'", path.string())};
 		}
+		if(flush_interval <= std::chrono::milliseconds::zero()){
+			throw std::invalid_argument{"log flush interval must be positive"};
+		}
+		output_.exceptions(std::ios::badbit | std::ios::failbit);
+		flush_thread_ = std::jthread{[this, flush_interval](std::stop_token stop){
+			std::unique_lock lock{mutex_};
+			while(!stop.stop_requested()){
+				wake_.wait_for(lock, stop, flush_interval, []{ return false; });
+				this->flush_checked();
+			}
+		}};
+	}
+
+	~file_sink() override{
+		flush_thread_.request_stop();
+		flush_thread_.join();
+		this->flush_checked();
 	}
 
 	void write(const record& entry) override{
+		std::lock_guard lock{mutex_};
 		impl::write_line(output_, entry, false);
-		output_.flush();
+		if(entry.severity >= level::error){
+			output_.flush();
+		}
 	}
 };
 
