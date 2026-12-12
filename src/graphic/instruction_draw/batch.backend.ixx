@@ -8,6 +8,7 @@ module;
 #include <mo_yanxi/adapted_attributes.hpp>
 
 export module mo_yanxi.graphic.g2d.batch.backend.vulkan;
+import mo_yanxi.vk.diagnostics;
 import std;
 export import mo_yanxi.graphic.g2d.batch.common;
 export import mo_yanxi.graphic.g2d.batch.frontend;
@@ -1348,6 +1349,7 @@ public:
 		mo_yanxi::graphic::g2d::append_vk_buffer_copy_ranges(
 			copy_ranges_cache_, resolve_info.vertex_copy_ranges.span(), stride_cfg_.vertex_stride);
 		if(!copy_ranges_cache_.empty()){
+			vk::diagnostics::label_scope upload_label{cmd, [] { return "Upload resolved vertices"; }};
 			vkCmdCopyBuffer(
 				cmd,
 				frame.staging_vbo.get(),
@@ -1360,6 +1362,7 @@ public:
 		mo_yanxi::graphic::g2d::append_vk_buffer_copy_ranges(
 			copy_ranges_cache_, resolve_info.primitive_copy_ranges.span(), sizeof(resolved_index_triangle));
 		if(!copy_ranges_cache_.empty()){
+			vk::diagnostics::label_scope upload_label{cmd, [] { return "Upload resolved indices"; }};
 			vkCmdCopyBuffer(
 				cmd,
 				frame.staging_ibo.get(),
@@ -1372,6 +1375,7 @@ public:
 		mo_yanxi::graphic::g2d::append_vk_buffer_copy_ranges(
 			copy_ranges_cache_, resolve_info.primitive_copy_ranges.span(), stride_cfg_.primitive_stride);
 		if(!copy_ranges_cache_.empty()){
+			vk::diagnostics::label_scope upload_label{cmd, [] { return "Upload resolved primitives"; }};
 			vkCmdCopyBuffer(
 				cmd,
 				frame.staging_primitive_data.get(),
@@ -1421,6 +1425,7 @@ public:
 
 		const std::uint32_t group_x = cached_instruction_resolve_info_.compute_dispatch_threads / gpu_resolve_group_size;
 
+		vk::diagnostics::label_scope dispatch_label{cmd, [] { return "Resolve dispatch"; }};
 		vkCmdDispatch(cmd, group_x, 1, 1);
 	}
 
@@ -1467,6 +1472,7 @@ public:
 		vkCmdBindVertexBuffers(cmd, 0, 1, vertex_buffers, offsets);
 		vkCmdBindIndexBuffer(cmd, frame.buffer_ibo.get(), 0, VK_INDEX_TYPE_UINT32);
 
+		vk::diagnostics::label_scope indexed_label{cmd, [] { return "Draw indexed primitives"; }};
 		vkCmdDrawIndexed(cmd, group_info.primitives * 3, 1, group_info.global_primitive_offset * 3, 0, 0);
 	}
 };

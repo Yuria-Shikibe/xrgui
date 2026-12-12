@@ -26,11 +26,55 @@ if is_host_project then
     end
 end
 
+-- Header-unit workaround is a project-wide compiler requirement. Apply it to
+-- every target (including included projects), using the resolved compiler rather
+-- than the configured toolchain name so automatic MSVC selection works too.
+rule("xrgui.msvc_header_units")
+    on_config(function (target)
+        if target:has_tool("cxx", "cl") then
+            target:add("defines", "XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE", {public = true})
+        end
+    end)
+rule_end()
+add_rules("xrgui.msvc_header_units")
+
 -- used for react flow redirect
 set_config("spec_mo_yanxi_utility_path", path.join(current_dir, "external/mo_yanxi_vulkan_wrapper/external/mo_yanxi_utility"))
 
-includes("modules/xmake.lua")
+includes("modules/graphic_types.lua")
+includes("modules/platform_shader_support.lua")
 includes("external/**/xmake.lua")
+
+target("xrgui.shader")
+    set_kind("static")
+    set_default(false)
+    set_languages("c++23")
+    set_policy("build.c++.modules", true)
+    add_deps("xrgui.graphic.types", "mo_yanxi.vulkan_wrapper", "mo_yanxi.shader_builder.types", {public = true})
+    add_packages("spirv-reflect", {public = true})
+    add_files("src/graphic/shader_schema.ixx", "src/graphic/shader_definition.ixx", "src/graphic/shader_reflect.ixx", {public = true})
+    add_deps("xrgui.platform.shader_support")
+target_end()
+
+target("xrgui.render_graph")
+    set_kind("static")
+    set_default(false)
+    set_languages("c++23")
+    set_policy("build.c++.modules", true)
+    add_deps("xrgui.shader", "xrgui.image_storage", {public = true})
+    add_includedirs("./external/plf_hive", {public = true})
+    add_files("src/graphic/render_graph/*.ixx", {public = true})
+    add_files("src/graphic/render_graph/*.cpp")
+target_end()
+
+target("xrgui.render_effects")
+    set_kind("moduleonly")
+    set_default(false)
+    set_languages("c++23")
+    set_policy("build.c++.modules", true)
+    add_deps("xrgui.render_graph", "xrgui.shaders", {public = true})
+    add_files("src/graphic/render_effects/*.ixx", {public = true})
+target_end()
 
 if not is_host_project then
     target("mo_yanxi.vulkan_wrapper.test")
@@ -50,6 +94,24 @@ add_requires("toml++")
 if is_host_project then
     add_requires("gtest")
 end
+
+-- Concrete atlas storage is shared by the registry and frame scheduler.
+-- Keep it below the GUI/atlas frontend so recorded draws need no type erasure.
+target("xrgui.image_storage")
+    set_kind("static")
+    set_default(false)
+    set_languages("c++latest")
+    set_policy("build.c++.modules", true)
+    add_cxflags("/bigobj", {tools = "cl"})
+    add_deps("mo_yanxi.utility", "mo_yanxi.vulkan_wrapper", {public = true})
+    add_packages("mimalloc", {public = true})
+    add_includedirs("./external/include/vendor/xenium", {public = true})
+    add_defines("MO_YANXI_ALLOCATOR_2D_USE_STD_MODULE", "MO_YANXI_ALLOCATOR_2D_HAS_MATH_VECTOR2", {public = true})
+    add_files("./external/allocator2d/include/mo_yanxi/allocator2d.ixx", {public = true})
+    add_files("src/graphic/image/image_memory.ixx", "src/graphic/image/image_view_registry*.ixx",
+              "src/graphic/image/recorded_command.ixx", {public = true})
+    add_files("src/graphic/image/image_memory.cpp", "src/graphic/image/image_view_registry*.cpp")
+target_end()
 
 rule("media.svg_to_bin")
     set_extensions(".svg")
@@ -79,6 +141,7 @@ end
 
 local function add_xrgui_core_deps()
     add_deps("xrgui.graphic.types", {public = true})
+    add_deps("xrgui.render_graph", {public = true})
     add_deps("mo_yanxi.utility", "mo_yanxi.vulkan_wrapper", "mo_yanxi.react_flow", {public = true})
     add_deps("xrgui.shaders", {public = true})
 
@@ -92,24 +155,33 @@ local function add_xrgui_core_deps()
     add_packages("simdutf")
     add_packages("toml++", {public = true})
 
-    add_includedirs("./external/VulkanMemoryAllocator/include", {public = true})
-    add_includedirs("./external/stb")
     add_includedirs("./external/include")
+    add_includedirs("./external/include/vendor/xenium", {public = true})
     add_includedirs("./external/plf_hive")
     add_includedirs("./external/small_vector/source/include")
     add_includedirs(path.join(magic_enum_dir, "include"), {public = true})
 
     add_defines("MO_YANXI_ALLOCATOR_2D_USE_STD_MODULE", "MO_YANXI_ALLOCATOR_2D_HAS_MATH_VECTOR2", {public = true})
     add_defines("MO_YANXI_DATA_FLOW_DISABLE_THREAD_CHECK", {public = true})
+    add_defines('MO_YANXI_LOG_SOURCE_ROOT="' .. root_dir:gsub("\\", "/") .. '/"', {public = true})
     -- msvc 新版好像没这问题了，哪天删了，，，
-    add_defines("XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE", {public = true})
 
-    add_files("./external/allocator2d/include/mo_yanxi/allocator2d.ixx", {public = true})
+    add_deps("xrgui.image_storage", {public = true})
     add_files(path.join(magic_enum_dir, "module/magic_enum.cppm"), {
         public = true
     })
     add_files("./src/**.cpp")
     add_files("./src/**.ixx", {public = true})
+    remove_files("./src/graphic/image/image_memory.ixx", "./src/graphic/image/image_memory.cpp")
+    remove_files("./src/graphic/image/image_view_registry*.ixx", "./src/graphic/image/image_view_registry*.cpp")
+    remove_files("./src/graphic/image/recorded_command.ixx")
+    remove_files("./src/graphic/render_graph/**.cpp")
+    remove_files("./src/graphic/render_graph/**.ixx")
+    remove_files("./src/graphic/render_effects/**.ixx")
+    remove_files("./src/platform/sha256.ixx", "./src/platform/file_publish.ixx")
+    remove_files("./src/graphic/resource_types.ixx")
+    remove_files("./src/graphic/shader_types.ixx")
+    remove_files("./src/graphic/shader_schema.ixx", "./src/graphic/shader_definition.ixx", "./src/graphic/shader_reflect.ixx")
 
     --add_cxflags("/wd4267", "/wd4244", "/wd4305", {tools = {"cl", "clang_cl"}})
 end
@@ -120,7 +192,6 @@ local function add_xrgui_default_stack()
     add_packages("glfw", {public = true})
     add_packages("miniaudio")
     add_files("src.backends/universal/**.ixx", {public = true})
-    add_files("src.backends/universal/**.cpp")
     add_files("src.backends/miniaudio/**.ixx", {public = true})
     add_files("src.backends/miniaudio/**.cpp")
     add_files("src.backends/vulkan/**.ixx", {public = true})
@@ -196,8 +267,8 @@ local function add_xrgui_default_stack()
 
     after_build(function (target)
         local dst_dir = target:targetdir()
-        os.cp(path.join(current_dir, "properties/assets"), dst_dir)
-        os.cp(path.join(current_dir, "properties/vk_layer_settings.txt"), dst_dir)
+        os.cp(path.join(current_dir, "properties/assets"), dst_dir, {copy_if_different = true})
+        os.cp(path.join(current_dir, "properties/vk_layer_settings.txt"), dst_dir, {copy_if_different = true})
     end)
 
     if is_mode("release") then
@@ -212,20 +283,17 @@ target("xrgui.generate_shaders")
     set_kind("phony")
     set_default(false)
     set_policy("build.fence", true)
-    on_prepare(function (target, jobgraph)
+    add_deps("shader_builder", {inherit = false})
+    on_prepare(function (target)
         import("core.project.project")
         import("private.action.build.target", {alias = "build_target"})
         local builder = project.target("shader_builder")
-        -- This graph hook runs before the outer scheduler starts. Complete the host
-        -- tool's scan and build here; module build jobs require a finished scan.
-        build_target.run_targetjobs({builder}, {job_kind = "prepare"})
+        -- The builder's fence completes its module scan in the outer prepare graph.
+        -- Build the tool before generating interfaces needed by consumer scans.
         build_target.run_targetjobs({builder}, {job_kind = "build"})
         local config_path = path.join(current_dir, "properties/assets_raw/shader/config.toml")
-        local generate = target:fullname() .. "/generate"
-        jobgraph:add(generate, function ()
-            os.vrunv(path.absolute(builder:targetfile()), {config_path}, {curdir = path.directory(config_path)})
-        end)
-    end, {jobgraph = true})
+        os.vrunv(path.absolute(builder:targetfile()), {config_path}, {curdir = path.directory(config_path)})
+    end)
 target_end()
 
 target("xrgui.shaders")
@@ -236,6 +304,11 @@ target("xrgui.shaders")
     add_deps("mo_yanxi.shader_builder.types", {public = true})
     add_deps("xrgui.generate_shaders", {inherit = false})
     add_files("build/generated/shaders/xrgui.ixx", {public = true, always_added = true})
+    on_load(function (target)
+        local interfaces = import("modules.shader_interfaces", {rootdir = current_dir})
+        interfaces.add(target, path.join(current_dir, "properties/assets_raw/shader/config.toml"),
+            path.join(current_dir, "build/generated/shaders/xrgui.ixx"))
+    end)
 target_end()
 
 target("xrgui.default")
@@ -427,6 +500,27 @@ task("xrgui.gen_slang")
     })
 task_end()
 
+task("xrgui.gen_cdb")
+    on_run(function ()
+        local database = path.join(root_dir, "compile_commands.json")
+
+        cprint("${bright}[xrgui.gen_cdb]${clear} export compile_commands.json")
+        os.vrunv(os.programfile(), {"project", "-k", "compile_commands"}, {
+            curdir = root_dir,
+            envs = {XMAKE_IN_PROJECT_GENERATOR = "true"}
+        })
+        cprint("${bright}[xrgui.gen_cdb]${clear} validate C++ module interfaces")
+        local normalizer = path.join(current_dir, "properties/tool/normalize_compile_commands.py")
+        local result = os.iorunv("py", {normalizer, database}, {curdir = root_dir})
+        cprint("${color.success}%s", result:trim())
+    end)
+
+    set_menu({
+        usage = "generate a de-duplicated compile_commands.json",
+        description = "export C++ module interfaces once and reject module-name collisions"
+    })
+task_end()
+
 task("xrgui.gen_icon")
     on_run(function ()
         local builder = path.join(current_dir, "properties/assets_raw/svg_normalize.py")
@@ -473,7 +567,7 @@ task("xrgui.switch_mode")
 
         task.run("config", {mode = target_mode})
         task.run("clean")
-        task.run("project", {kind = "compile_commands"})
+        task.run("xrgui.gen_cdb")
 
         cprint("${color.success}模式切换与清理配置完成！${clear}")
     end)

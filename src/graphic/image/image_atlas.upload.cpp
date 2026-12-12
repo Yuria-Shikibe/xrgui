@@ -5,6 +5,7 @@ module;
 #include <cstring>
 
 module mo_yanxi.graphic.image_atlas;
+import mo_yanxi.vk.diagnostics;
 
 namespace mo_yanxi::graphic {
 void async_image_loader::allocate(texture_allocation_request &request) {
@@ -16,6 +17,7 @@ void async_image_loader::allocate(texture_allocation_request &request) {
         vk::fence fence{submission_.device, false};
         {
             vk::scoped_recorder recorder{command};
+            vk::diagnostics::recording_scope gpu_recording{[&] { return submission_.device; }, command, [] { return "Clear new atlas page"; }};
             vk::cmd::clear_color(command, texture.get_image(), request.clear,
                                  {VK_IMAGE_ASPECT_COLOR_BIT, 0, texture.get_mip_level(), 0, 1},
                                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -117,6 +119,7 @@ void async_image_loader::upload(std::span<prepared_image_upload *> items) {
         batch.staging->flush();
         {
             vk::scoped_recorder recorder{batch.command};
+            vk::diagnostics::recording_scope gpu_recording{[&] { return submission_.device; }, batch.command, [] { return "Image atlas upload"; }};
             vk::cmd::memory_barrier(
                 batch.command, image,
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
@@ -124,9 +127,12 @@ void async_image_loader::upload(std::span<prepared_image_upload *> items) {
                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1});
-            vkCmdCopyBufferToImage(batch.command, *batch.staging, image,
+            {
+                vk::diagnostics::label_scope upload_label{batch.command, [] { return "Upload atlas pixels"; }};
+                vkCmdCopyBufferToImage(batch.command, *batch.staging, image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(copy_count), copies.data());
+            }
             for (unsigned level = 0; level + 1 < levels; ++level) {
                 vk::cmd::memory_barrier(batch.command, image, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                                         VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
@@ -151,6 +157,7 @@ void async_image_loader::upload(std::span<prepared_image_upload *> items) {
                     blit.dstOffsets[1] = {dx + static_cast<int>(std::max(1u, rect.width() >> (level + 1))),
                                           dy + static_cast<int>(std::max(1u, rect.height() >> (level + 1))),
                                           1};
+                    vk::diagnostics::label_scope mip_label{batch.command, [&] { return std::format("Generate atlas mip {} -> {} / region ({}, {})", level, level + 1, sx, sy); }};
                     vkCmdBlitImage(batch.command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
                 }

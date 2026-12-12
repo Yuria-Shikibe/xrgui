@@ -212,6 +212,9 @@ struct default_application::state{
 		teardown.push("main_loop", [this]{
 			if(loop){
 				loop->join();
+				gui_render_context->image_atlas().request_stop();
+				gui_render_context->wait_on_device();
+				loop->get_renderer().batch_host.clear();
 			}
 			loop.reset();
 		});
@@ -254,17 +257,17 @@ struct default_application::state{
 			gui::global::event_queue.push_frame_split(timer.global_delta());
 
 			pump_audio_events();
+			auto output = ctx.acquire_output_frame();
+			if(!output) continue;
+			loop->get_renderer().prepare_frame(output->recording);
 			loop->permit_burst();
 			loop->get_scene().consume_output(gui::output_channel::window_thread);
 
 			loop->wait_term();
 			loop->get_scene().consume_output(gui::output_channel::window_thread);
 
-			vk::cmd::submit_command(
-				ctx.graphic_queue(),
-				loop->get_renderer().get_valid_cmd_buf(),
-				loop->get_renderer().get_fence());
-			ctx.flush();
+			const auto command = loop->get_renderer().get_valid_cmd_buf();
+			ctx.flush(*output, {&command, 1});
 			loop->reset_term();
 		}
 

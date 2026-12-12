@@ -2,7 +2,7 @@ import post_process_lib;
 import general_lib;
 
 [[vk::binding(0, 0)]]
-restrict RWTexture2D output;
+restrict WTexture2D output;
 
 [[vk::binding(1, 0)]]
 Texture2D input_ui_base;
@@ -11,6 +11,7 @@ Texture2D input_ui_base;
 Texture2D input_ui_back;
 
 [[vk::binding(3, 0)]]
+[[format("r16ui")]]
 Texture2D<uint> input_ui_back_coverage;
 
 [[vk::binding(4, 0)]]

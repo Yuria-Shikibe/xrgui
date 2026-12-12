@@ -4,6 +4,8 @@ module;
 #include <GLFW/glfw3.h>
 
 module mo_yanxi.backend.vulkan.context;
+import mo_yanxi.vk.diagnostics;
+import mo_yanxi.vk.queue_access;
 
 namespace mo_yanxi::backend::vulkan{
 constexpr inline std::array device_extensions{
@@ -83,6 +85,7 @@ constexpr VkPhysicalDeviceVulkan12Features PhysicalDeviceVulkan12Features{
 
 			features.bufferDeviceAddress = true;
 			features.timelineSemaphore = true;
+			features.separateDepthStencilLayouts = true;
 			features.descriptorBindingPartiallyBound = true;
 			features.runtimeDescriptorArray = true;
 			features.scalarBlockLayout = true;
@@ -168,90 +171,40 @@ std::vector<const char*> get_required_extensions_glfw(){
 std::vector<const char*> get_required_extensions(){
 	auto extensions = get_required_extensions_glfw();
 
-	if(enable_validation_layers){
-		extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-	}
+	bool debug_utils = enable_validation_layers;
+#if MO_YANXI_GPU_DIAGNOSTICS
+    std::uint32_t count{};
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) == VK_SUCCESS) {
+        std::vector<VkExtensionProperties> available(count);
+        if (vkEnumerateInstanceExtensionProperties(nullptr, &count, available.data()) == VK_SUCCESS) {
+            debug_utils |= std::ranges::any_of(available, [](const auto& extension) {
+                return std::string_view{extension.extensionName} == VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+            });
+        }
+    }
+#endif
+    if (debug_utils) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
 	extensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
 
 	return extensions;
 }
 
-void context::flush(){
-	if(!final_staging_image.image){
-		return;
-	}
-	if(!std::ranges::all_of(swap_chain_frames, [](const SwapChainFrameData& frame){
-		return frame.post_command != VK_NULL_HANDLE;
-	})){
-		return;
-	}
-
-	auto& current_syncs = ++sync_arr;
-	std::uint32_t imageIndex;
-
-
-	current_syncs.fence.wait();
-
-	const VkAcquireNextImageInfoKHR acquire_info{
-			.sType = VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR,
-			.pNext = nullptr,
-			.swapchain = swap_chain,
-			.timeout = std::numeric_limits<std::uint64_t>::max(),
-			.semaphore = current_syncs.fetch_semaphore,
-			.fence = nullptr,
-			.deviceMask = 0x1
-		};
-
-	const auto result = vkAcquireNextImage2KHR(device, &acquire_info, &imageIndex);
-
-	if(result == VK_ERROR_OUT_OF_DATE_KHR){
-		recreate();
-		return;
-	} else if(result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR){
-		throw vk_error(result, "failed to acquire swap chain image!");
-	}
-
-
-	current_syncs.fence.reset();
-
-	const auto& frame = swap_chain_frames[imageIndex];
-
-	cmd::submit_command(
-		device.primary_graphics_queue(),
-		frame.post_command,
-		current_syncs.fence,
-		current_syncs.fetch_semaphore,
-		VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-		frame.flush_semaphore,
-		VK_PIPELINE_STAGE_2_TRANSFER_BIT
-	);
-
-	const VkPresentInfoKHR info{
-			.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-			.pNext = nullptr,
-			.waitSemaphoreCount = 1,
-			.pWaitSemaphores = frame.flush_semaphore.as_data(),
-			.swapchainCount = 1,
-			.pSwapchains = swap_chain.as_data(),
-			.pImageIndices = &imageIndex,
-			.pResults = nullptr,
-		};
-
-	const auto result2 = vkQueuePresentKHR(device.present_queue(), &info);
-
-	if(result2 == VK_ERROR_OUT_OF_DATE_KHR || result2 == VK_SUBOPTIMAL_KHR || window_.check_resized()){
-		recreate();
-	} else if(result2 != VK_SUCCESS){
-		throw vk_error(result2, "Failed to present swap chain image!");
-	}
+void context::flush(output_frame_token& token, std::span<const graphic::recorded_command> commands){
+	const auto post = swap_chain_frames.at(token.image.index).post_command;
+	if(!final_staging_image.image || post == VK_NULL_HANDLE)
+		throw std::logic_error{"staging presentation requires a recorded output command"};
+	std::vector<graphic::recorded_command> submission{commands.begin(), commands.end()};
+	submission.push_back(post);
+	this->submit_output_frame(token, submission);
+	this->present_output_frame(token);
 }
 
-output_frame_token context::acquire_output_frame(){
-	auto& current_syncs = ++sync_arr;
+std::optional<output_frame_token> context::acquire_output_frame(){
+    pump_submissions();
+	auto recording = frame_scheduler_->begin_frame();
+	auto& current_syncs = sync_arr[recording.slot().value];
 	std::uint32_t imageIndex{};
-
-	current_syncs.fence.wait();
 
 	const VkAcquireNextImageInfoKHR acquire_info{
 			.sType = VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR,
@@ -266,30 +219,29 @@ output_frame_token context::acquire_output_frame(){
 	const auto result = vkAcquireNextImage2KHR(device, &acquire_info, &imageIndex);
 
 	if(result == VK_ERROR_OUT_OF_DATE_KHR){
+		frame_scheduler_->cancel(std::move(recording));
 		recreate();
-		return {};
+		return std::nullopt;
 	} else if(result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR){
+		frame_scheduler_->cancel(std::move(recording));
 		throw vk_error(result, "failed to acquire swap chain image!");
 	}
 
-	current_syncs.fence.reset();
-
-	return {
+	return output_frame_token{
 		.image = output_image(imageIndex),
-		.image_index = imageIndex,
+		.recording = std::move(recording),
 		.acquire_semaphore = current_syncs.fetch_semaphore,
 		.render_finished_semaphore = swap_chain_frames[imageIndex].flush_semaphore,
-		.frame_fence = current_syncs.fence,
-		.acquired = true,
 		.suboptimal = result == VK_SUBOPTIMAL_KHR,
 	};
 }
 
-void context::present_output_frame(const output_frame_token& token){
-	if(!token.acquired){
-		return;
-	}
+graphic::render_graph::submission_ticket context::submit_output_frame(output_frame_token& token, std::span<const graphic::recorded_command> commands){
+	return frame_scheduler_->submit(std::move(token.recording), commands,
+		graphic::render_graph::presentation_sync{token.acquire_semaphore, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, token.render_finished_semaphore});
+}
 
+void context::present_output_frame(const output_frame_token& token){
 	const VkPresentInfoKHR info{
 			.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
 			.pNext = nullptr,
@@ -297,11 +249,11 @@ void context::present_output_frame(const output_frame_token& token){
 			.pWaitSemaphores = &token.render_finished_semaphore,
 			.swapchainCount = 1,
 			.pSwapchains = swap_chain.as_data(),
-			.pImageIndices = &token.image_index,
+			.pImageIndices = &token.image.index,
 			.pResults = nullptr,
 		};
 
-	const auto result = vkQueuePresentKHR(device.present_queue(), &info);
+	const auto result = device.submission(device.present_queue()).present(info);
 
 	if(result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || token.suboptimal || window_.check_resized()){
 		recreate();
@@ -311,7 +263,8 @@ void context::present_output_frame(const output_frame_token& token){
 }
 
 void context::wait_on_device() const{
-	if(const auto rst = vkDeviceWaitIdle(device)){
+    frame_scheduler_->wait_idle();
+	if(const auto rst = device.submissions().wait_idle()){
 		throw vk_error{rst, "Failed to wait on device."};
 	}
 }
@@ -331,13 +284,7 @@ void context::record_post_command(std::span<const VkCommandBuffer> post_commands
 
 
 	if(!no_fence_wait){
-		for(const auto& arr : sync_arr){
-			arr.fence.wait();
-		}
-	} else{
-		for(auto& arr : sync_arr){
-			arr.fence = vk::fence{get_device(), true};
-		}
+		frame_scheduler_->wait_idle();
 	}
 
 	if(!image_data.image){
@@ -351,7 +298,7 @@ void context::record_post_command(std::span<const VkCommandBuffer> post_commands
 		throw std::invalid_argument{"post command count must match swap chain frame count"};
 	}
 
-	cmd::dependency_gen dependency_gen{};
+	cmd::barrier_batch dependency_gen{};
 	constexpr VkImageSubresourceRange subresource_range{
 			VK_IMAGE_ASPECT_COLOR_BIT,
 			0, 1, 0, 1
@@ -371,6 +318,8 @@ void context::record_post_command(std::span<const VkCommandBuffer> post_commands
 		}
 
 		cmd::begin(bf, VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
+        {
+        vk::diagnostics::recording_scope gpu_recording{[&] { return static_cast<VkDevice>(device); }, bf, [] { return "Present transfer"; }};
 
 		{
 			dependency_gen.push(
@@ -404,6 +353,7 @@ void context::record_post_command(std::span<const VkCommandBuffer> post_commands
 
 
 		if(!image_data.force_blit && image_data.extent.width == get_extent().width && image_data.extent.height == get_extent().height){
+			vk::diagnostics::label_scope transfer_label{bf, [] { return "Copy to swapchain"; }};
 			cmd::copy_image_to_image(
 				bf,
 				image_data.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -416,6 +366,7 @@ void context::record_post_command(std::span<const VkCommandBuffer> post_commands
 				}
 			);
 		} else{
+			vk::diagnostics::label_scope transfer_label{bf, [] { return "Blit to swapchain"; }};
 			cmd::image_blit(
 				bf,
 				image_data.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -456,6 +407,7 @@ void context::record_post_command(std::span<const VkCommandBuffer> post_commands
 			);
 			dependency_gen.apply(bf);
 
+			vk::diagnostics::label_scope transfer_label{bf, [] { return "Clear staging image"; }};
 			cmd::clear_color_image(
 				bf,
 				image_data.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -494,6 +446,7 @@ void context::record_post_command(std::span<const VkCommandBuffer> post_commands
 			dependency_gen.apply(bf);
 		}
 
+        }
 		cmd::end(bf);
 	}
 }
@@ -549,15 +502,15 @@ void context::recreate(){
 	(void)window_.check_resized();
 
 	while(window_.iconified() || window_.get_size().width == 0 || window_.get_size().height == 0){
-		window_.wait_event();
+		pump_submissions();
+        window_.poll_events();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 
-	for(const auto& arr : sync_arr){
-		arr.fence.wait();
-	}
+	frame_scheduler_->wait_idle();
 	wait_on_graphic();
 	if(graphic_family() != present_family()){
-		waitOnQueue(device.present_queue());
+		waitOnQueue(device.submission(device.present_queue()));
 	}
 
 	swap_chain_frames.clear();

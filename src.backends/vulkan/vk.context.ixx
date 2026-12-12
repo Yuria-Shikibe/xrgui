@@ -4,17 +4,20 @@ module;
 #include <vk_mem_alloc.h>
 
 export module mo_yanxi.backend.vulkan.context;
+import std;
+
+import mo_yanxi.vk.queue_access;
 
 import mo_yanxi.vk;
 import mo_yanxi.vk.util;
 import mo_yanxi.vk.cmd;
+export import mo_yanxi.graphic.render_graph.frame;
 
 import mo_yanxi.backend.glfw.window;
 
 import mo_yanxi.meta_programming;
 import mo_yanxi.circular_array;
 import mo_yanxi.heterogeneous;
-import std;
 
 export import mo_yanxi.vk.universal_handle;
 
@@ -22,7 +25,6 @@ using namespace mo_yanxi::vk;
 
 namespace mo_yanxi::backend::vulkan{
 struct InFlightData{
-	fence fence{};
 	semaphore fetch_semaphore{};
 };
 
@@ -59,7 +61,7 @@ struct swap_chain_staging_image_data{
 };
 
 export
-struct output_frame_token;
+	struct output_frame_token;
 
 export
 class context{
@@ -82,7 +84,8 @@ private:
 	VkExtent2D swap_chain_extent{};
 	VkFormat swapChainImageFormat{};
 	std::vector<SwapChainFrameData> swap_chain_frames{};
-	circular_array<InFlightData, 3> sync_arr{};
+	std::array<InFlightData, 3> sync_arr{};
+	std::unique_ptr<graphic::render_graph::frame_scheduler> frame_scheduler_;
 	swap_chain_staging_image_data final_staging_image{};
 
 	string_hash_map<std::move_only_function<void(context&, const window_instance::resize_event&) const>> eventManager{};
@@ -118,33 +121,40 @@ public:
 		};
 	}
 
-	[[nodiscard]] output_frame_token acquire_output_frame();
+	[[nodiscard]] std::optional<output_frame_token> acquire_output_frame();
+	[[nodiscard]] graphic::render_graph::frame_scheduler& frames() noexcept { return *frame_scheduler_; }
+	graphic::render_graph::submission_ticket submit_output_frame(output_frame_token& token, std::span<const graphic::recorded_command> commands);
 
 	void present_output_frame(const output_frame_token& token);
 
-	void flush();
+	void flush(output_frame_token& token, std::span<const graphic::recorded_command> commands);
 
 	void submit_graphics(
 		VkCommandBuffer commandBuffer,
 		VkFence fence = nullptr,
 		VkSemaphore toWait = nullptr,
 		VkSemaphore toSignal = nullptr,
-		VkPipelineStageFlags wait_before = VK_PIPELINE_STAGE_2_NONE,
-		VkPipelineStageFlags signal_after = VK_PIPELINE_STAGE_2_NONE
+		VkPipelineStageFlags2 wait_before = VK_PIPELINE_STAGE_2_NONE,
+		VkPipelineStageFlags2 signal_after = VK_PIPELINE_STAGE_2_NONE
 	) const{
-		cmd::submit_command(device.primary_graphics_queue(), commandBuffer, fence, toWait, wait_before, toSignal,
+		cmd::submit_command(device.submission(device.primary_graphics_queue()), commandBuffer, fence, toWait, wait_before, toSignal,
 		                    signal_after);
 	}
 
 	void wait_on_graphic() const{
-		waitOnQueue(graphic_queue());
+		waitOnQueue(device.submission(graphic_queue()));
 	}
 
 	void wait_on_compute() const{
-		waitOnQueue(compute_queue());
+		waitOnQueue(device.submission(compute_queue()));
 	}
 
 	void wait_on_device() const;
+    void notify_submission_waiters() const noexcept { device.submissions().notify(); }
+    void pump_submissions() const noexcept { device.submissions().pump(); }
+    template<class Predicate> void wait_with_submissions(Predicate&& ready) const {
+        device.submissions().wait_until(std::forward<Predicate>(ready));
+    }
 
 	[[nodiscard]] VkQueue graphic_queue() const noexcept{
 		return device.primary_graphics_queue();
@@ -210,6 +220,7 @@ public:
 
 	~context(){
 		if(device){
+            device.submissions().wait_idle();
 			for(auto append_disposer : append_disposers){
 				std::invoke(append_disposer);
 			}
@@ -251,8 +262,8 @@ public:
 	void record_post_command(std::span<const vk::command_buffer> post_commands, bool no_fence_wait = false);
 
 private:
-	static void waitOnQueue(VkQueue queue){
-		if(const auto rst = vkQueueWaitIdle(queue)){
+	static void waitOnQueue(vk::queue_submission& queue){
+		if(const auto rst = queue.wait_idle()){
 			throw vk_error{rst, "Wait On Queue Failed"};
 		}
 	}
@@ -266,9 +277,9 @@ private:
 		surface = window_.create_surface(instance);
 
 		create_device();
+		frame_scheduler_ = std::make_unique<graphic::render_graph::frame_scheduler>(device.submission(graphic_queue()), graphic_family());
 
 		for(auto& frame_data : sync_arr){
-			frame_data.fence = fence{device, true};
 			frame_data.fetch_semaphore = semaphore{device};
 		}
 
@@ -384,12 +395,10 @@ private:
 
 export
 struct output_frame_token{
-	render_output_image image{};
-	std::uint32_t image_index{};
-	VkSemaphore acquire_semaphore{};
-	VkSemaphore render_finished_semaphore{};
-	VkFence frame_fence{};
-	bool acquired{};
+	render_output_image image;
+	graphic::render_graph::recording_frame recording;
+	VkSemaphore acquire_semaphore;
+	VkSemaphore render_finished_semaphore;
 	bool suboptimal{};
 };
 }

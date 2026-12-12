@@ -4,6 +4,7 @@ module;
 
 module mo_yanxi.gui.cfg.render_context;
 
+import mo_yanxi.graphic.shader_reflect;
 import std;
 
 import mo_yanxi.vk;
@@ -137,21 +138,19 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 	graphic::image_view_registry& image_view_registry,
 	const std::filesystem::path& shader_spv_path){
 	renderer_create_info_bundle bundle{};
-	auto& shader_modules = bundle.shader_modules;
-	shader_modules.reserve(10);
 
-	auto& draw_shader_vert = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.draw.vert.spv");
-	auto& draw_shader_frag_basic = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.draw.frag_basic.spv");
-	auto& draw_shader_frag_outlined = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.draw.frag_outlined.spv");
-	auto& draw_shader_coord = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.draw.coord_draw.spv");
-	auto& draw_shader_mask = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.draw.frag_mask.spv");
-	auto& draw_shader_mask_apply = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.draw.frag_mask_apply.spv");
+	auto draw_shader_vert = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.draw.vert.spv");
+	auto draw_shader_frag_basic = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.draw.frag_basic.spv");
+	auto draw_shader_frag_outlined = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.draw.frag_outlined.spv");
+	auto draw_shader_coord = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.draw.coord_draw.spv");
+	auto draw_shader_mask = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.draw.frag_mask.spv");
+	auto draw_shader_mask_apply = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.draw.frag_mask_apply.spv");
 
-	auto& blit_shader_merge = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.blit.basic.spv");
-	auto& blit_shader_blend = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.blit.alpha_blend.spv");
-	auto& blit_shader_inverse = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.blit.inverse.spv");
+	auto blit_shader_merge = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.blit.basic.spv");
+	auto blit_shader_blend = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.blit.alpha_blend.spv");
+	auto blit_shader_inverse = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.blit.inverse.spv");
 
-	auto& shader_instr_resolve = shader_modules.emplace_back(ctx.get_device(), shader_spv_path / "ui.instruction_resolve_comp.spv");
+	auto shader_instr_resolve = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.instruction_resolve_comp.spv");
 
 	using namespace backend::vulkan;
 	bundle.create_info = renderer_create_info{
@@ -180,8 +179,8 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 			{
 				graphic_pipeline_create_config::config{
 					{
-						draw_shader_vert.get_stage_bundle(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
-						draw_shader_frag_basic.get_stage_bundle(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
+						draw_shader_vert.entry(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
+						draw_shader_frag_basic.entry(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
 					},
 					graphic_pipeline_option{
 						false, mask_usage::ignore, {0b1}, {},
@@ -192,8 +191,8 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 				},
 				graphic_pipeline_create_config::config{
 					{
-						draw_shader_vert.get_stage_bundle(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
-						draw_shader_frag_outlined.get_stage_bundle(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
+						draw_shader_vert.entry(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
+						draw_shader_frag_outlined.entry(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
 					},
 					graphic_pipeline_option{
 						false, mask_usage::ignore, {0b1}, {},
@@ -204,8 +203,8 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 				},
 				graphic_pipeline_create_config::config{
 					{
-						draw_shader_coord.get_stage_bundle(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
-						draw_shader_coord.get_stage_bundle(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
+						draw_shader_coord.entry(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
+						draw_shader_coord.entry(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
 					},
 					graphic_pipeline_option{
 						false, mask_usage::ignore, {0b1}, {},
@@ -216,8 +215,8 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 				},
 				graphic_pipeline_create_config::config{
 					{
-						draw_shader_vert.get_stage_bundle(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
-						draw_shader_mask.get_stage_bundle(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
+						draw_shader_vert.entry(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
+						draw_shader_mask.entry(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
 					},
 					graphic_pipeline_option{
 						false, mask_usage::write, {}, {},
@@ -228,8 +227,8 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 				},
 				graphic_pipeline_create_config::config{
 					{
-						draw_shader_vert.get_stage_bundle(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
-						draw_shader_mask_apply.get_stage_bundle(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
+						draw_shader_vert.entry(VK_SHADER_STAGE_VERTEX_BIT, "main_vert"),
+						draw_shader_mask_apply.entry(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag")
 					},
 					graphic_pipeline_option{
 						false, mask_usage::read, {0b1}, {},
@@ -244,7 +243,7 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 		.blit_pipe_config = compute_pipeline_create_config{
 			{
 				compute_pipeline_create_config::config{
-					.shader_bundle = blit_shader_merge.get_stage_bundle(VK_SHADER_STAGE_COMPUTE_BIT),
+					.shader = blit_shader_merge.entry(VK_SHADER_STAGE_COMPUTE_BIT),
 					.option = {
 						.inout = compute_pipeline_blit_inout_config{
 							{
@@ -260,7 +259,7 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 					}
 				},
 				compute_pipeline_create_config::config{
-					.shader_bundle = blit_shader_blend.get_stage_bundle(VK_SHADER_STAGE_COMPUTE_BIT),
+					.shader = blit_shader_blend.entry(VK_SHADER_STAGE_COMPUTE_BIT),
 					.option = {
 						.inout = compute_pipeline_blit_inout_config{
 							{
@@ -273,7 +272,7 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 					}
 				},
 				compute_pipeline_create_config::config{
-					.shader_bundle = blit_shader_inverse.get_stage_bundle(VK_SHADER_STAGE_COMPUTE_BIT),
+					.shader = blit_shader_inverse.entry(VK_SHADER_STAGE_COMPUTE_BIT),
 					.option = {
 						.inout = compute_pipeline_blit_inout_config{
 							{
@@ -297,7 +296,7 @@ const VkApplicationInfo& prepare_config_for_context(render_context_config& confi
 				}
 			}
 		},
-		.resolver_shader_stage = shader_instr_resolve.get_create_info(VK_SHADER_STAGE_COMPUTE_BIT),
+		.resolver_shader_stage = shader_instr_resolve.entry(VK_SHADER_STAGE_COMPUTE_BIT).stage(),
 		.stride_config = {
 			.vertex_stride = sizeof(gui_vertex_mock),
 			.primitive_stride = sizeof(gui_primitive_mock),
@@ -319,7 +318,7 @@ render_context::render_context(render_context_config config)
 	  atlas_({
 		  .ctx_info = ctx_,
 		  .graphic_family_index = ctx_.graphic_family(),
-		  .loader_working_queue = ctx_.get_device().graphic_queue(1),
+		  .submission_queue = &ctx_.get_device().submission(ctx_.get_device().primary_graphics_queue()),
 		  .image_view_registry = std::addressof(image_view_registry_),
 		  .page_sampler_indices = [this]{
 			  auto registered_sampler_indices = register_sampler_vector(image_view_registry_, sampler_vector_);
@@ -450,14 +449,14 @@ void render_context::shutdown() noexcept{
 
 	log::info({"Lifecycle"}, "render_context shutdown started");
 
+	log::debug({"Lifecycle"}, "Stopping image atlas async operations");
+	atlas_.request_stop();
+
 	if(generated_shapes_initialized_){
 		log::debug({"Lifecycle"}, "Disposing generated shapes");
 		builtin::dispose_generated_shapes();
 		generated_shapes_initialized_ = false;
 	}
-
-	log::debug({"Lifecycle"}, "Stopping image atlas async operations");
-	atlas_.request_stop();
 
 	log::debug({"Lifecycle"}, "Waiting on Vulkan device");
 	try{

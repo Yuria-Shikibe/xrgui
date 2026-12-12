@@ -34,6 +34,14 @@ source = "slangs/post_process/bloom.slang"
 name = "post_process.bloom"
 
 [[shaders]]
+source = "slangs/post_process/bloom_down.slang"
+name = "post_process.bloom_down"
+
+[[shaders]]
+source = "slangs/post_process/bloom_up.slang"
+name = "post_process.bloom_up"
+
+[[shaders]]
 source = "slangs/post_process/volume_pass.slang"
 name = "post_process.volume_pass"
 

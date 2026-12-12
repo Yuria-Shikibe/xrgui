@@ -3,10 +3,6 @@ module;
 #include <vulkan/vulkan.h>
 #include <cassert>
 
-#ifndef XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE
-#include <spirv_reflect.h>;
-#endif
-
 export module mo_yanxi.graphic.compositor.post_process_pass;
 
 import std;
@@ -21,61 +17,20 @@ import mo_yanxi.meta_programming;
 import mo_yanxi.utility;
 import mo_yanxi.raw_byte_buffer;
 
-#ifdef XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE
-import <spirv_reflect.h>;
-#endif
-
 namespace mo_yanxi::graphic::compositor{
-namespace{
-resource_access extract_descriptor_access(const SpvReflectDescriptorBinding* resource) noexcept{
-	resource_access decr{};
-
-
-	const bool no_read = (resource->decoration_flags & SPV_REFLECT_DECORATION_NON_READABLE);
-	const bool no_write = (resource->decoration_flags & SPV_REFLECT_DECORATION_NON_WRITABLE);
-
-	if(!no_read && !no_write){
-		decr = resource_access::read_write;
-	} else if(no_read){
-		decr = resource_access::write;
-	} else{
-		decr = resource_access::read;
-	}
-	return decr;
+resource_requirement extract_image_state(const shader_binding& resource) {
+    if (resource.info.dimension != image_dimension::d2) throw std::invalid_argument("unsupported compositor image dimension");
+    return {.req = image_requirement{
+        .sampled = resource.info.kind != resource_kind::storage_image,
+        .storage = resource.info.kind == resource_kind::storage_image,
+        .format = resource.image_format,
+        .extent = resource.info.kind == resource_kind::storage_image ? image_extent_spec{0} : image_extent_spec{}},
+        .access = resource.info.access, .last_used_stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT};
 }
-}
-
-resource_requirement extract_image_state(const SpvReflectDescriptorBinding* resource){
-	resource_access decr = extract_descriptor_access(resource);
-
-	if(resource->image.dim == SpvDim1D || resource->image.dim == SpvDim3D){
-		throw std::runtime_error("Unsupported image dimension");
-	}
-
-	bool isSampled = resource->image.sampled == 1;
-
-	return resource_requirement{
-			.req = image_requirement{
-				.sampled = isSampled,
-				.storage = !isSampled,
-
-				.format = convertImageFormatToVkFormat(resource->image.image_format),
-				.extent = isSampled ? image_extent_spec{} : image_extent_spec{0},
-			},
-			.access = decr,
-			.last_used_stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-		};
-}
-
-resource_requirement extract_buffer_state(const SpvReflectDescriptorBinding* resource){
-	return resource_requirement{
-			.req = buffer_requirement{
-				{static_cast<VkDeviceSize>(get_buffer_size(resource))},
-				VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-			},
-			.access = extract_descriptor_access(resource),
-			.last_used_stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-		};
+resource_requirement extract_buffer_state(const shader_binding& resource) {
+    return {.req = buffer_requirement{{static_cast<VkDeviceSize>(resource.element_size)},
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT},
+        .access = resource.info.access, .last_used_stage = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT};
 }
 
 template <typename T>
@@ -90,34 +45,13 @@ export struct stage_ubo : binding_info{
 struct bound_stage_resource : binding_info, resource_requirement{
 };
 
-export struct compute_shader_info{
-	vk::shader_module shader;
-	std::string entry_name{"main"};
-	std::optional<VkSpecializationInfo> specialization_info{};
-
-	//TODO make this private?
-	math::u32size2 thread_group_size{1, 1};
-
-	[[nodiscard]] compute_shader_info() = default;
-
-	[[nodiscard]] compute_shader_info(vk::shader_module&& shader,
-		std::string_view entry_name = "main",
-		std::optional<VkSpecializationInfo> specialization_info = std::nullopt)
-		: shader(std::move(shader)),
-		entry_name(entry_name),
-		specialization_info(specialization_info){
-		const shader_reflection refl{this->shader.get_binary()};
-		thread_group_size = refl.get_thread_group_size(this->entry_name);
-	}
-};
-
 export struct post_process_stage;
 
 export struct post_process_meta{
 	friend post_process_stage;
 
 private:
-	compute_shader_info shader_info_{};
+	shader_definition shader_info_{};
 	pass_binding_socket inout_map_{};
 
 	std::vector<stage_ubo> uniform_buffers_{};
@@ -132,66 +66,39 @@ public:
 
 	[[nodiscard]] post_process_meta() = default;
 
-	[[nodiscard]] post_process_meta(compute_shader_info&& shader_info, const pass_binding_socket& inout_map)
+	[[nodiscard]] post_process_meta(shader_definition shader_info, const pass_binding_socket& inout_map)
 		: shader_info_(std::move(shader_info)),
 		inout_map_(inout_map){
 
-		const shader_reflection refl{shader_info_.shader.get_binary()};
-
-
-		for(const auto* input : refl.storage_images()){
-			const auto binding = refl.binding_info_of(input);
-			resources_.push_back({binding, extract_image_state(input)});
-			if(binding.set != 0) continue;
-			descriptor_layout_builder_.push(binding.binding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-				VK_SHADER_STAGE_COMPUTE_BIT);
-		}
-
-
-
-		for(const auto* input : refl.sampled_images()){
-			auto binding = refl.binding_info_of(input);
-			resources_.push_back({binding, extract_image_state(input)});
-			if(binding.set != 0) continue;
-
-
-			VkDescriptorType desc_type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-			if(input->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE){
-				desc_type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-			}
-
-			descriptor_layout_builder_.push(binding.binding, desc_type, VK_SHADER_STAGE_COMPUTE_BIT);
-		}
-
-
-		for(const auto* input : refl.uniform_buffers()){
-			auto binding = refl.binding_info_of(input);
-			uniform_buffers_.push_back({binding, get_buffer_size(input)});
-			if(binding.set != 0) continue;
-			descriptor_layout_builder_.push(binding.binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-				VK_SHADER_STAGE_COMPUTE_BIT);
-		}
-
-
-		for(const auto* input : refl.storage_buffers()){
-			auto binding = refl.binding_info_of(input);
-			resources_.push_back({binding, extract_buffer_state(input)});
-			if(binding.set != 0) continue;
-			descriptor_layout_builder_.push(binding.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-				VK_SHADER_STAGE_COMPUTE_BIT);
-		}
+        if (shader_info_.stage().stage() != VK_SHADER_STAGE_COMPUTE_BIT)
+            throw std::invalid_argument("post process requires a compute shader");
+        const auto workgroup = shader_info_.schema().workgroup_size;
+        if (!workgroup[0] || !workgroup[1] || workgroup[2] != 1)
+            throw std::invalid_argument("compositor requires a resolved two-dimensional workgroup");
+        for (const auto& input : shader_info_.schema().bindings) {
+            const binding_info binding{input.info.binding, input.info.set};
+            const auto kind = input.info.kind;
+            if (kind == resource_kind::push_constant) {
+                constant_layout_.push({input.stages, 0, static_cast<std::uint32_t>(input.element_size)});
+                continue;
+            }
+            if (kind == resource_kind::uniform_buffer) uniform_buffers_.push_back({binding, input.element_size});
+            else if (kind == resource_kind::storage_buffer) resources_.push_back({binding, extract_buffer_state(input)});
+            else if (kind != resource_kind::sampler) resources_.push_back({binding, extract_image_state(input)});
+            if (input.info.set == 0) {
+                if (input.info.count != 1) throw std::invalid_argument("compositor requires scalar descriptors");
+                descriptor_layout_builder_.push(input.info.binding, graphic::descriptor_type(kind), VK_SHADER_STAGE_COMPUTE_BIT);
+            }
+        }
 
 		for(const auto& pass : inout_map.get_connections()){
 			if(!std::ranges::contains(resources_, pass.binding)){
 				throw std::invalid_argument(std::format(
 					"binding (set={}, binding={}) in inout_map not found in shader '{}'",
-					pass.binding.set, pass.binding.binding, shader_info_.shader.get_name()));
+					pass.binding.set, pass.binding.binding, shader_info_.name()));
 			}
 		}
 
-		for(const auto& range : refl.push_constant_ranges()){
-			constant_layout_.push(range);
-		}
 
 		sockets.data.reserve(resources_.size());
 		for(const auto& pass : inout_map_.get_connections()){
@@ -220,10 +127,10 @@ public:
 	}
 
 	[[nodiscard]] std::string_view name() const noexcept{
-		return shader_info_.shader.get_name();
+		return shader_info_.name();
 	}
 
-	[[nodiscard]] const compute_shader_info& shader_info() const noexcept{
+	[[nodiscard]] const shader_definition& shader_info() const noexcept{
 		return shader_info_;
 	}
 
@@ -343,7 +250,7 @@ public:
 protected:
 	template <std::ranges::contiguous_range R = std::initializer_list<VkPushConstantRange>>
 		requires std::convertible_to<std::ranges::range_value_t<R>, VkPushConstantRange>
-	void init_pipeline(const vk::allocator_usage& ctx, const R& pushConstantRanges = {}) noexcept{
+	void init_pipeline(const vk::allocator_usage& ctx, const R& pushConstantRanges = {}){
 		descriptor_layout_ = {
 				ctx.get_device(), VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
 				meta_.descriptor_layout_builder_
@@ -363,9 +270,7 @@ protected:
 
 		pipeline_ = vk::pipeline{
 				ctx.get_device(), pipeline_layout_, VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
-				meta_.shader_info_.shader.get_create_info(VK_SHADER_STAGE_COMPUTE_BIT,
-					meta_.shader_info_.entry_name,
-					meta().shader_info_.specialization_info ? &meta().shader_info_.specialization_info.value() : nullptr)
+				meta_.shader_info_.stage()
 			};
 	}
 
@@ -610,14 +515,15 @@ public:
 				push_constants_.data());
 		}
 
-		const auto& group_size = meta_.shader_info_.thread_group_size;
+		const auto size = meta_.shader_info_.schema().workgroup_size;
+        const math::u32size2 group_size{static_cast<std::uint32_t>(size[0]), static_cast<std::uint32_t>(size[1])};
 		auto groups = get_work_group_size(extent, group_size);
 		vkCmdDispatch(buffer, groups.x, groups.y, 1);
 	}
 
 
-	[[nodiscard]] const vk::shader_module& shader() const{
-		return meta_.shader_info_.shader;
+	[[nodiscard]] const shader_definition& shader() const{
+		return meta_.shader_info_;
 	}
 
 	[[nodiscard]] post_process_meta& meta(){

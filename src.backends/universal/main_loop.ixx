@@ -33,6 +33,8 @@ public:
 		sync_state_.notify_one();
 	}
 
+	bool done() const noexcept { return sync_state_.load(std::memory_order_acquire) == state_done; }
+
 	void wait_for_b_done() const noexcept{
 		std::uint32_t val = sync_state_.load(std::memory_order_acquire);
 		while(val != state_done){
@@ -106,6 +108,7 @@ public:
 private:
 	thread_sync_controller sync_ctrl{};
 	std::exception_ptr captured_exception_{nullptr};
+	std::atomic_bool thread_exited_{false};
 	std::jthread exec_thread;
 	scene* target_scene{};
 	bool shutdown_prepared_{false};
@@ -128,6 +131,7 @@ public:
 					  }
 				  }
 				  log::info({"Lifecycle"}, "UI thread exiting");
+                  self.thread_exited_.store(true, std::memory_order_release); self.ctx_ptr->notify_submission_waiters();
 			  },
 			  std::ref(*this)
 		  }{
@@ -136,9 +140,21 @@ public:
 			                                          .priority = platform::thread_priority::realtime
 		                                          });
 
-		permit_burst();
-		wait_term();
-	}
+        permit_burst();
+        try { wait_term(); }
+        catch (...) {
+            const auto error = std::current_exception();
+            try { join(); } catch (...) {}
+            std::rethrow_exception(error);
+        }
+    }
+
+    ~main_loop() {
+        if (exec_thread.joinable()) {
+            try { join(); }
+            catch (...) { log::error({"Lifecycle"}, "UI cleanup reported an exception"); }
+        }
+    }
 
 	void resize(math::usize2 extent){
 		wait_until_idle();
@@ -169,15 +185,17 @@ public:
 	}
 
 	void join(){
+        if (!exec_thread.joinable()) return;
 		log::debug({"Lifecycle"}, "Requesting UI thread stop");
 		exec_thread.request_stop();
 		permit_burst();
-		sync_ctrl.wait_for_b_done();
+		ctx_ptr->wait_with_submissions([&] { return sync_ctrl.done() || thread_exited_.load(std::memory_order_acquire); });
 
 		log::debug({"Lifecycle"}, "Requesting UI thread final cleanup");
 		shutdown_destroy_requested_.store(true, std::memory_order_release);
 		permit_burst();
-		exec_thread.join();
+		ctx_ptr->wait_with_submissions([&] { return thread_exited_.load(std::memory_order_acquire); });
+        exec_thread.join();
 		log::info({"Lifecycle"}, "UI thread joined");
 		propagate_exception();
 	}
@@ -189,7 +207,7 @@ public:
 public:
 	void wait_term(){
 		// 移除 const 和 noexcept
-		sync_ctrl.wait_for_b_done();
+		ctx_ptr->wait_with_submissions([&] { return sync_ctrl.done() || thread_exited_.load(std::memory_order_acquire); });
 		propagate_exception();
 	}
 
@@ -203,7 +221,8 @@ public:
 
 	void wait_term_and_reset(){
 		// 移除 noexcept
-		sync_ctrl.wait_for_b_done_and_reset();
+		ctx_ptr->wait_with_submissions([&] { return sync_ctrl.done() || thread_exited_.load(std::memory_order_acquire); });
+        sync_ctrl.reset_done();
 		propagate_exception();
 	}
 
@@ -235,20 +254,20 @@ private:
 				fn();
 			} catch(...){
 				captured_exception_ = std::current_exception();
-				sync_ctrl.set_done();
+				sync_ctrl.set_done(); ctx_ptr->notify_submission_waiters();
 				return;
 			}
-			sync_ctrl.set_done();
+			sync_ctrl.set_done(); ctx_ptr->notify_submission_waiters();
 		} else{
 			ret_ty ret{};
 			try{
 				ret = fn();
 			} catch(...){
 				captured_exception_ = std::current_exception();
-				sync_ctrl.set_done();
+				sync_ctrl.set_done(); ctx_ptr->notify_submission_waiters();
 				return ret;
 			}
-			sync_ctrl.set_done();
+			sync_ctrl.set_done(); ctx_ptr->notify_submission_waiters();
 			return ret;
 		}
 	}

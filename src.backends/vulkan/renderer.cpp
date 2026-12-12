@@ -5,6 +5,7 @@ module;
 
 module mo_yanxi.backend.vulkan.renderer;
 
+import mo_yanxi.vk.diagnostics;
 import mo_yanxi.backend.vulkan.renderer.components;
 
 namespace mo_yanxi::backend::vulkan{
@@ -159,6 +160,7 @@ void renderer::command_recording_context::ensure_render_pass_(
 
 
 void renderer::command_recording_context::record(renderer& r, VkCommandBuffer cmd){
+    vk::diagnostics::recording_scope gpu_recording{r.gpu_labels_, [&] { return r.allocator_usage_.get_device(); }, cmd, [] { return "GUI"; }};
 	// 使用局部变量实例化单次记录的上下文状态
 	per_record_context_value ctx_val{};
 
@@ -353,6 +355,7 @@ bool renderer::command_recording_context::apply_section_state_(
 					.baseArrayLayer = 0,
 					.layerCount = 1
 				};
+			vk::diagnostics::label_scope clear_label{buffer, [] { return "Clear attachments"; }};
 			vkCmdClearAttachments(buffer, (std::uint32_t)cache_clear_attachments_.size(), cache_clear_attachments_.data(), 1, &rect);
 		} else{
 			throw std::runtime_error{"not impl"};
@@ -428,6 +431,7 @@ void renderer::command_recording_context::cmd_draw_(
 	cache_descriptor_context_.prepare_bindings();
 	cache_descriptor_context_(pc.pipeline_layout, cmd, index, VK_PIPELINE_BIND_POINT_GRAPHICS);
 
+    vk::diagnostics::label_scope draw_label{cmd, [&] { return std::format("Draw batch {} / pipeline {} / mask {} / depth {}", index, arg.pipeline_index, std::to_underlying(pipe_opt.option.mask_usage_type), ctx_val.mask_depth); }};
 	r.batch_device.cmd_draw_direct(cmd, r.frames_.current_index(), index);
 }
 

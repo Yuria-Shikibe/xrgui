@@ -6,7 +6,8 @@ export module mo_yanxi.graphic.compositor.bloom;
 
 import std;
 export import mo_yanxi.graphic.compositor.sub_pass;
-import mo_yanxi.graphic.shader_interfaces;
+import mo_yanxi.shaders.xrgui;
+import mo_yanxi.shader_builder.types;
 import mo_yanxi.vk;
 import mo_yanxi.math.vector2;
 
@@ -25,7 +26,7 @@ namespace mo_yanxi::graphic::compositor{
 	return std::min({expected, rec, extent_max});
 }
 
-namespace bloom_shader = shaders::post_process_bloom;
+namespace bloom_shader = shaders::xrgui::post_process_bloom;
 using bloom_uniform_block = shader_builder::parameter_block<bloom_shader::bindings::param::element_layout>;
 using bloom_defines = shader_builder::parameter_block<bloom_shader::bindings::defines::element_layout>;
 template<class Binding>
@@ -162,8 +163,8 @@ private:
 			sub_pass_setup setup{};
 			auto layer_info = get_current_defines(i, extent, total_mip_level);
 			const auto fields = layer_info.view();
-			const math::u32size2 layer_extent{fields.currentLayerExtent().at(0).get(),
-				fields.currentLayerExtent().at(1).get()};
+			const math::u32size2 layer_extent{fields.current_layer_extent().at(0).get(),
+				fields.current_layer_extent().at(1).get()};
 			if (layer_extent.x == 0 || layer_extent.y == 0) {
 				throw std::runtime_error(std::format(
 					"Bloom sub-pass {} has zero extent (extent={}x{}, mip={}/{})",
@@ -318,8 +319,8 @@ private:
 		}();
 		bloom_defines value;
 		const auto fields = value.view();
-		fields.currentLayerExtent().at(0).set(layer_extent.x);
-		fields.currentLayerExtent().at(1).set(layer_extent.y);
+		fields.current_layer_extent().at(0).set(layer_extent.x);
+		fields.current_layer_extent().at(1).set(layer_extent.y);
 		fields.mip_index().set(reverse_after(layerIndex, total_mip_level));
 		fields.up_scaling().set(static_cast<std::uint32_t>(layerIndex >= total_mip_level));
 		fields.total_layer().set(total_mip_level);
@@ -347,7 +348,7 @@ struct bloom_meta_config{
 
 export
 	[[nodiscard]] post_process_meta get_bloom_default_meta(
-		compute_shader_info&& shader_info,
+		shader_definition&& shader_info,
 		bloom_meta_config config){
 		post_process_meta meta{
 				std::move(shader_info),

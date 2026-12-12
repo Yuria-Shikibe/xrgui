@@ -186,6 +186,11 @@ void scrollCallback(glfw::Wptr window, const double xOffset, const double yOffse
 }
 
 void keyCallback(glfw::Wptr window, const int key, const int scanCode, const int action, const int mods){
+#if MO_YANXI_GPU_DIAGNOSTICS
+    if (key == GLFW_KEY_F12 && action == GLFW_PRESS) {
+        if (auto* instance = get_window_instance(window)) instance->request_diagnostic_capture();
+    }
+#endif
 	if(key >= 0 && key < GLFW_KEY_LAST){
 		using namespace mo_yanxi::input_handle;
 		push_input_event(window, raw_input_event{

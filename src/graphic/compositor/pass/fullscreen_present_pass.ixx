@@ -6,12 +6,13 @@ export module mo_yanxi.graphic.compositor.fullscreen_present_pass;
 
 import std;
 export import mo_yanxi.graphic.compositor.manager;
-export import mo_yanxi.graphic.shader_interfaces;
+export import mo_yanxi.shaders.xrgui;
+import mo_yanxi.shader_builder.types;
 import mo_yanxi.vk;
 import mo_yanxi.vk.cmd;
 
 namespace mo_yanxi::graphic::compositor{
-namespace present_shader = shaders::post_process_fullscreen_present_frag;
+namespace present_shader = shaders::xrgui::post_process_fullscreen_present_frag;
 export using fullscreen_present_layout = present_shader::bindings::params::element_layout;
 export using fullscreen_present_params = shader_builder::parameter_block<fullscreen_present_layout>;
 static_assert(present_shader::bindings::input_hdr::info.set == 0 && present_shader::bindings::params::info.set == 0);
@@ -20,10 +21,8 @@ static_assert(present_shader::bindings::params::info.kind == resource_kind::unif
 
 export
 struct fullscreen_present_shader_info{
-	vk::shader_module vertex_shader{};
-	vk::shader_module fragment_shader{};
-	std::string vertex_entry{shaders::post_process_fullscreen_present_vert::entry_points::main_vert::name};
-	std::string fragment_entry{present_shader::entry_points::main_frag::name};
+	vk::shader_stage vertex_shader{};
+	vk::shader_stage fragment_shader{};
 };
 
 export
@@ -189,9 +188,9 @@ private:
 		});
 		pipeline_template.push_color_attachment_format(output_format_);
 		pipeline_template.push_color_attachment_blend_state(vk::blending::overwrite);
-		pipeline_template.set_shaders(vk::shader_chain{
-			shaders_.vertex_shader.get_create_info(VK_SHADER_STAGE_VERTEX_BIT, shaders_.vertex_entry),
-			shaders_.fragment_shader.get_create_info(VK_SHADER_STAGE_FRAGMENT_BIT, shaders_.fragment_entry),
+		pipeline_template.set_shaders({
+			shaders_.vertex_shader,
+			shaders_.fragment_shader,
 		});
 
 		pipeline_ = vk::pipeline{

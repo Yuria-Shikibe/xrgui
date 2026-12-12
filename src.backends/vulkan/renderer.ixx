@@ -5,6 +5,7 @@ module;
 
 export module mo_yanxi.backend.vulkan.renderer;
 
+import mo_yanxi.vk.diagnostics;
 import std;
 import mo_yanxi.graphic_state_context;
 export import mo_yanxi.graphic.image_view_registry;
@@ -73,7 +74,7 @@ export struct renderer_create_info{
 	graphic_pipeline_create_config draw_pipe_config;
 	compute_pipeline_create_config blit_pipe_config;
 
-	VkPipelineShaderStageCreateInfo resolver_shader_stage;
+	vk::shader_stage resolver_shader_stage;
 	graphic::g2d::gpu_stride_config stride_config;
 };
 
@@ -183,6 +184,7 @@ export struct renderer{
 
 private:
 	vk::allocator_usage allocator_usage_{};
+    [[no_unique_address]] mutable vk::diagnostics::label_dispatch gpu_labels_{};
 	vk::command_pool command_pool_{};
 	std::reference_wrapper<graphic::image_view_registry> image_view_registry_;
 	graphic::sampler_descriptor_index default_sampler_index_{graphic::auto_sampler_index};
@@ -316,27 +318,11 @@ public:
 
 	/** 上传渲染数据并切换帧上下文 */
 	void upload(){
-		frames_.advance();
-		auto& frame = frames_.current_frame();
-		try{
-			if(frame.external_submit_fence){
-				// The external submitter owns this fence. In the swapchain-output path,
-				// context waits and resets it before this frame slot is reused.
-				frame.external_submit_fence = VK_NULL_HANDLE;
-			} else{
-				frame.fence.wait_and_reset();
-			}
-			batch_device.upload(batch_host, image_view_registry_.get(), frames_.current_index());
-		} catch(...){
-			if(!frame.external_submit_fence){
-				frame.fence.reset();
-			}
-			frame.external_submit_fence = VK_NULL_HANDLE;
-		}
+		batch_device.upload(batch_host, image_view_registry_.get(), frames_.current_index());
 	}
 
 	/** 录制当前帧的主指令缓冲 */
-	void create_command(){
+    void create_command(){
 		vk::scoped_recorder recorder{
 				frames_.current_command_buffer(), VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
 			};
@@ -361,15 +347,12 @@ public:
 			};
 	}
 
-	VkCommandBuffer get_valid_cmd_buf() const noexcept{
-		return frames_.current_command_buffer();
+	graphic::recorded_command get_valid_cmd_buf() const noexcept{
+		return {frames_.current_command_buffer(), batch_host.registry_snapshot()};
 	}
 
-	const vk::fence& get_fence() const noexcept{ return frames_.current_fence(); }
-	vk::fence& get_fence() noexcept{ return frames_.current_fence(); }
-
-	void set_current_external_submit_fence(const VkFence fence) noexcept{
-		frames_.current_frame().external_submit_fence = fence;
+	void prepare_frame(const graphic::render_graph::recording_frame& frame) noexcept{
+		frames_.select(frame.slot());
 	}
 
 	vk::image_handle get_base() const noexcept{
@@ -412,6 +395,7 @@ private:
 		vk::scoped_recorder recorder{
 				blit_attachment_clear_and_init_command_buffer, VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT, true
 			};
+		vk::diagnostics::recording_scope gpu_recording{gpu_labels_, [&] { return allocator_usage_.get_device(); }, recorder, [] { return "GUI attachment initialization"; }};
 		mo_yanxi::backend::vulkan::record_renderer_attachment_clear_and_init_command(
 			recorder,
 			attachment_manager_);

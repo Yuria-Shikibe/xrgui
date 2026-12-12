@@ -5,6 +5,7 @@ module;
 
 export module mo_yanxi.backend.vulkan.renderer.components;
 
+import mo_yanxi.vk.diagnostics;
 import std;
 
 import mo_yanxi.backend.vulkan.attachment_manager;
@@ -17,6 +18,7 @@ import mo_yanxi.vk.cmd;
 import mo_yanxi.vk.record_context;
 import mo_yanxi.vk.sync_processor;
 import mo_yanxi.vk.util;
+export import mo_yanxi.graphic.render_graph.frame;
 
 namespace mo_yanxi::backend::vulkan{
 export
@@ -90,15 +92,12 @@ export
 
 export
 struct renderer_frame_data{
-	vk::fence fence{};
 	vk::command_buffer main_command_buffer{};
-	VkFence external_submit_fence{};
 
 	[[nodiscard]] renderer_frame_data() = default;
 
 	[[nodiscard]] renderer_frame_data(VkDevice device, VkCommandPool pool)
-		: fence(device, true),
-		  main_command_buffer(device, pool){
+		: main_command_buffer(device, pool){
 	}
 };
 
@@ -119,8 +118,9 @@ public:
 		current_frame_index_ = 0;
 	}
 
-	void advance() noexcept{
-		current_frame_index_ = (current_frame_index_ + 1) % FramesInFlight;
+	void select(graphic::render_graph::frame_slot slot) noexcept{
+		assert(slot.value < FramesInFlight);
+		current_frame_index_ = slot.value;
 	}
 
 	[[nodiscard]] std::uint32_t current_index() const noexcept{
@@ -139,13 +139,6 @@ public:
 		return this->current_frame().main_command_buffer;
 	}
 
-	[[nodiscard]] vk::fence& current_fence() noexcept{
-		return this->current_frame().fence;
-	}
-
-	[[nodiscard]] const vk::fence& current_fence() const noexcept{
-		return this->current_frame().fence;
-	}
 };
 
 export
@@ -168,7 +161,7 @@ public:
 	[[nodiscard]] renderer_instruction_resolver(
 		const VkDevice device,
 		const VkDescriptorSetLayout descriptor_set_layout,
-		const VkPipelineShaderStageCreateInfo& shader_stage)
+		const vk::shader_stage& shader_stage)
 		: pipeline_layout_(device, 0, {descriptor_set_layout}),
 		  pipeline_(
 			  device,
@@ -186,6 +179,7 @@ public:
 			return;
 		}
 
+		vk::diagnostics::label_scope resolve_label{command_buffer, [] { return "Instruction resolve"; }};
 		pipeline_.bind(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE);
 
 		descriptor_context.clear();
@@ -394,6 +388,7 @@ public:
 
 		const auto dispatches = request.get_dispatch_groups();
 		if(dispatches.area() > 0){
+            vk::diagnostics::label_scope blit_label{command_buffer, [&] { return std::format("Blend dispatch / pipeline {}", request.pipe_info.pipeline_index); }};
 			vkCmdDispatch(command_buffer, dispatches.x, dispatches.y, 1);
 		}
 
@@ -422,7 +417,7 @@ export
 void record_renderer_attachment_clear_and_init_command(
 	const VkCommandBuffer command_buffer,
 	const attachment_manager& attachments){
-	vk::cmd::dependency_gen dependency{};
+	vk::cmd::barrier_batch dependency{};
 
 	for(const auto& image : attachments.get_blit_attachments()){
 		dependency.push(
@@ -440,6 +435,7 @@ void record_renderer_attachment_clear_and_init_command(
 	VkClearColorValue black{};
 
 	for(const auto& image : attachments.get_blit_attachments()){
+		vk::diagnostics::label_scope clear_label{command_buffer, [&] { return std::format("Clear blit attachment {}", &image - attachments.get_blit_attachments().data()); }};
 		vkCmdClearColorImage(
 			command_buffer,
 			image.get_image(),

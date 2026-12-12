@@ -139,3 +139,47 @@ API 语义和实现细节优先写在源码中的 `/** */` Doxygen 注释里。�
 ## 状态
 
 XRGUI 仍处于实验阶段，API 会继续变化。当前目标不是追求“比 Qt 更全”，而是先成为 **高性能渲染应用中的保留式 GUI 选择**：比 immediate-mode 更适合复杂持久 UI，比 HTML/CSS 式运行时样式更贴近 C++ 类型系统，比完整桌面框架更容易嵌入自有 Vulkan 管线。
+
+
+## Shader 分层与生命周期
+
+`xrgui.shader` 提供独立于 render graph 和 compositor 的 shader 数据与接口层：
+
+- `vk::spirv_binary` 只持有 CPU 字节码；`vk::read_spirv(path)` 负责读取文件，`spirv_view` 用于同步借用。
+- `shader_schema_view` 只描述绑定和工作组。`generated_shader_schema<Interface, Entry>()` 指向静态元数据，不读取文件、不创建 module。
+- `vk::shader_module` 只持有 Vulkan module。复制共享同一个 native 对象，最后一个持有者销毁时释放；它不保存字节码。
+- `vk::shader_stage` 持有 module、入口名和特化值。复制、移动以及保存到管线配置中均不依赖原始输入的寿命。
+- `shader_definition` 将 stage 与元数据组合，供自动生成布局的管线接口使用。运行时反射产生独立快照，不保留 SPIRV-Reflect 内部指针。
+
+生成接口路径：
+
+```cpp
+import mo_yanxi.graphic.shader_definition;
+
+// Interface 和 Entry 来自 shader_builder 生成的模块。
+auto shader = mo_yanxi::graphic::load_shader<Interface, Entry>(device, path);
+auto program = pipelines.compute(shader);
+```
+
+运行时反射及多入口复用：
+
+```cpp
+import mo_yanxi.graphic.shader_reflect;
+
+auto shader = mo_yanxi::graphic::load_reflected_shader(device, path);
+auto vertex = shader.entry(VK_SHADER_STAGE_VERTEX_BIT, "main_vert");
+auto fragment = shader.entry(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag");
+// vertex/fragment 共享一个 module；shader 随后可以销毁。
+```
+
+只需要 Vulkan module 的代码直接使用 `vk::shader_module{device, binary.view()}`，无需反射。
+`vk::specialization_constants::set<Constant>(value)` 使用生成的特化标签；布尔值编码为 `VkBool32`。
+`with_specializations()` 返回独立的配置值，并复用原 module。
+
+同步调用使用 `const&` 或 `*_view`，不取得所有权。view 的源对象必须覆盖使用期间，拥有对象禁止在右值上导出借用 view。
+`vk::with_native_stages()` 是显式的同步 Vulkan 互操作入口：回调中的 native 结构及其指针不得逃逸。
+
+本版没有 shader 池或隐式 module 缓存。需要复用时保存并共享 shader 对象；不同加载调用创建不同 module。
+成品管线缓存仅保留管线、布局、元数据和缓存键，不延长 module 或字节码寿命。
+`VkDevice` 仍是根生命周期，必须活到其所有 Vulkan 资源释放之后；GPU 在途资源按既有 frame/context 规则回收。
+生成 schema 仍保留模块级 binding 集合，不对各入口执行资源裁剪。

@@ -105,10 +105,12 @@ void app_run(
 		audio_resources.consume_audio_events(pending_audio_events);
 		audio_resources.maintain();
 
-		auto output_token = ctx.acquire_output_frame();
-		if(!output_token.acquired){
+		auto acquired_output = ctx.acquire_output_frame();
+		if(!acquired_output){
 			continue;
 		}
+		auto& output_token = *acquired_output;
+		main_loop.get_renderer().prepare_frame(output_token.recording);
 
 		main_loop.permit_burst();
 		current_focus.consume_output(gui::output_channel::window_thread);
@@ -118,19 +120,11 @@ void app_run(
 
 		main_loop.wait_term();
 		current_focus.consume_output(gui::output_channel::window_thread);
-		std::array<VkCommandBuffer, 2> buffers{
+		std::array<graphic::recorded_command, 2> buffers{
 			main_loop.get_renderer().get_valid_cmd_buf(),
 			post_process_cmds.at(output_token.image.index)
 		};
-		vk::cmd::submit_command(
-			ctx.graphic_queue(),
-			buffers,
-			output_token.frame_fence,
-			output_token.acquire_semaphore,
-			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-			output_token.render_finished_semaphore,
-			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
-		main_loop.get_renderer().set_current_external_submit_fence(output_token.frame_fence);
+		ctx.submit_output_frame(output_token, buffers);
 		ctx.present_output_frame(output_token);
 		main_loop.reset_term();
 	}
@@ -154,26 +148,13 @@ void prepare(mo_yanxi::gui::cfg::render_context& gui_context){
 	log::info({"Compositor"}, "initialize");
 
 	compositor::manager manager{ctx.get_allocator()};
-	compositor::compute_shader_info shader_filter_high_light{
-		vk::shader_module{ctx.get_device(), shader_spv_path / "post_process.highlight_extract.spv"}
-	};
-	compositor::compute_shader_info shader_merge{
-		vk::shader_module{ctx.get_device(), shader_spv_path / "ui.merge.spv"}
-	};
-	vk::shader_module shader_present_vert{
-		ctx.get_device(), shader_spv_path / "post_process.fullscreen_present.vert.spv"
-	};
-	vk::shader_module shader_present_frag{
-		ctx.get_device(), shader_spv_path / "post_process.fullscreen_present.frag.spv"
-	};
-
-	vk::sampler sampler_blit{ctx.get_device(), vk::preset::default_blit_sampler};
-	compositor::compute_shader_info shader_bloom{
-		vk::shader_module{ctx.get_device(), shader_spv_path / "post_process.bloom.spv"}
-	};
-	auto make_bloom_shader = [&]{
-		return vk::shader_module{ctx.get_device(), shader_spv_path / "post_process.bloom.spv"};
-	};
+    auto shader_filter_high_light = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "post_process.highlight_extract.spv").entry(VK_SHADER_STAGE_COMPUTE_BIT);
+    auto shader_merge = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "ui.merge.spv").entry(VK_SHADER_STAGE_COMPUTE_BIT);
+    auto shader_present_vert = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "post_process.fullscreen_present.vert.spv").entry(VK_SHADER_STAGE_VERTEX_BIT, "main_vert").stage();
+    auto shader_present_frag = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "post_process.fullscreen_present.frag.spv").entry(VK_SHADER_STAGE_FRAGMENT_BIT, "main_frag").stage();
+    vk::sampler sampler_blit{ctx.get_device(), vk::preset::default_blit_sampler};
+    const auto bloom_shader = graphic::load_reflected_shader(ctx.get_device(), shader_spv_path / "post_process.bloom.spv");
+    auto shader_bloom = bloom_shader.entry(VK_SHADER_STAGE_COMPUTE_BIT);
 
 	auto& ui_input_base = manager.add_external_resource(compositor::resource_entity_external{
 			compositor::image_entity{}, compositor::resource_dependency{
@@ -231,18 +212,10 @@ void prepare(mo_yanxi::gui::cfg::render_context& gui_context){
 	pass_bloom.pass.add_local({1, compositor::no_slot});
 
 
-	static constexpr VkSpecializationMapEntry SpecEntry{0, 0, 4};
-	static constexpr VkBool32 SpecData{true};
-	auto pass_blur = manager.add_pass<compositor::bloom_pass>(compositor::get_bloom_default_meta(
-		compositor::compute_shader_info{
-			make_bloom_shader(), "main",
-			VkSpecializationInfo{
-				.mapEntryCount = 1,
-				.pMapEntries = &SpecEntry,
-				.dataSize = sizeof(SpecData),
-				.pData = &SpecData
-			}
-		}, {
+    vk::specialization_constants blur_constants;
+    blur_constants.set(0, true);
+    auto pass_blur = manager.add_pass<compositor::bloom_pass>(compositor::get_bloom_default_meta(
+        bloom_shader.entry(VK_SHADER_STAGE_COMPUTE_BIT, "main", std::move(blur_constants)), {
 			.target_scale = 1,
 			.format = VK_FORMAT_R8G8B8A8_UNORM
 
@@ -476,7 +449,9 @@ void prepare(mo_yanxi::gui::cfg::render_context& gui_context){
 	log::info({"GUI"}, "exiting");
 
 	main_loop.join();
+	image_atlas.request_stop();
 	ctx.wait_on_device();
+	main_loop.get_renderer().batch_host.clear();
 }
 
 int main(int argc, char** argv){

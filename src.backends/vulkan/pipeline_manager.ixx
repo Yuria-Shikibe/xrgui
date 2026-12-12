@@ -271,8 +271,7 @@ struct graphic_pipeline_create_config{
 
 	struct config {
 
-        // 替换原本的 vector<VkPipelineShaderStageCreateInfo>
-        std::vector<vk::shader_stage_bundle> shader_bundles;
+        std::vector<graphic::shader_definition> shaders;
 
         graphic_pipeline_option option{};
         std::function<void(vk::pipeline&, VkPipelineLayout, const create_param&, const draw_attachment_create_info&)> creator{};
@@ -282,12 +281,11 @@ struct graphic_pipeline_create_config{
             graphic_pipeline_data& data, const create_param& param,
             const draw_attachment_create_info& attachments) const{
 
-            // 1. 自动执行反射，推导 Push Constants
+            // Merge the already reflected metadata; bytecode is no longer needed here.
         	graphic::push_constant_merge_context psh_ctx{};
-        	for (const auto& bundle : shader_bundles){
-        		auto stage_flags = bundle.create_info.stage;
-        		psh_ctx.append(bundle.bytecode, stage_flags);
-        	}
+            for (const auto& shader : shaders) {
+                psh_ctx.append(shader.schema());
+            }
 
             data.push_constant_request_size = get_used_cap(psh_ctx.get_result());
             data.pipeline_layout = {param.device, 0, param.descriptor_set_layouts, psh_ctx.get_result()};
@@ -298,7 +296,7 @@ struct graphic_pipeline_create_config{
             } else {
                 vk::graphic_pipeline_template gtp{};
 
-                gtp.set_shaders(shader_bundles | std::views::transform(&vk::shader_stage_bundle::create_info) | std::ranges::to<std::vector>());
+                gtp.set_shaders(shaders | std::views::transform([](const auto& shader) -> const vk::shader_stage& { return shader.stage(); }));
 
             	if(attachments.enables_multisample() && option.enables_multisample){
             		gtp.set_multisample(attachments.multisample, 1, option.enables_multisample);
@@ -354,8 +352,8 @@ struct graphic_pipeline_create_config{
 	auto generate_push_constants(){
 		return configurator | std::views::transform([psh_ctx = graphic::push_constant_merge_context{}](const config& c) mutable {
 			   psh_ctx.clear();
-			   for (const auto& bundle : c.shader_bundles) {
-				   psh_ctx.append(bundle.bytecode, bundle.create_info.stage);
+			   for (const auto& bundle : c.shaders) {
+				   psh_ctx.append(bundle.schema());
 			   }
 
 			   auto result_ranges = std::move(psh_ctx).get_result();
@@ -476,13 +474,13 @@ export
 struct compute_pipeline_create_config{
 
 	struct config{
-		vk::shader_stage_bundle shader_bundle{};
+		graphic::shader_definition shader{};
 
 		compute_pipeline_option option{};
 
 		void create(compute_pipeline_data& data, const create_param& param) const{
 			graphic::push_constant_merge_context psh_ctx{};
-			psh_ctx.append(shader_bundle.bytecode, shader_bundle.create_info.stage);
+			psh_ctx.append(shader.schema());
 
 			auto push_constants = psh_ctx.get_result();
 
@@ -491,7 +489,7 @@ struct compute_pipeline_create_config{
 				param.device,
 				data.pipeline_layout,
 				VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT,
-				shader_bundle.create_info
+				shader.stage()
 			};
 			data.option = option;
 		}

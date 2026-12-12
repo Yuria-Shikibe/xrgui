@@ -87,6 +87,17 @@ public:
 	}
 
 
+#if MO_YANXI_GPU_DIAGNOSTICS
+    bool diagnostic_capture_requested_{};
+    void request_diagnostic_capture() noexcept { diagnostic_capture_requested_ = true; }
+    bool consume_diagnostic_capture_request() noexcept {
+        return std::exchange(diagnostic_capture_requested_, false);
+    }
+#else
+    void request_diagnostic_capture() noexcept {}
+    constexpr bool consume_diagnostic_capture_request() noexcept { return false; }
+#endif
+
 	void poll_events() const noexcept{
 		glfwPollEvents();
 	}

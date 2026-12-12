@@ -43,7 +43,6 @@ struct renderer_create_info_bundle{
 	renderer_create_info_bundle& operator=(const renderer_create_info_bundle&) = delete;
 	renderer_create_info_bundle& operator=(renderer_create_info_bundle&&) noexcept = default;
 
-	std::vector<vk::shader_module> shader_modules{};
 	backend::vulkan::renderer_create_info create_info{};
 };
 

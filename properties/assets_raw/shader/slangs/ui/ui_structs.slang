@@ -173,6 +173,9 @@ public float4 evaluate_primitive_base_color(
     uniform SamplerState samplers[sampler_descriptor_count],
     global_draw_mode_type draw_mode_type 
 ) {
+    // CPU atlas tokens resolve every frame. Pending regions preserve layout but
+    // cannot sample an uninitialized descriptor or affect depth/stencil.
+    if ((primit.mode.value & 0x80000000U) != 0) discard;
     let texture_descriptor_index = primit.get_texture_descriptor_index();
     let no_tex = bool(texture_descriptor_index == ~0U);
     float4 out_color;

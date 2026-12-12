@@ -132,7 +132,8 @@ protected:
 			return *setup.dispatch.fixed_group_count;
 		}
 		const auto target_extent = resolve_dispatch_extent(setup, fallback_extent);
-		const auto& unit_size = meta().shader_info().thread_group_size;
+		const auto size = meta().shader_info().schema().workgroup_size;
+        const math::u32size2 unit_size{static_cast<std::uint32_t>(size[0]), static_cast<std::uint32_t>(size[1])};
 		return {
 			.width = (target_extent.width + unit_size.x - 1) / unit_size.x,
 			.height = (target_extent.height + unit_size.y - 1) / unit_size.y,
