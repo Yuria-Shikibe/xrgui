@@ -90,7 +90,7 @@ struct elem_slot_interface_schema : elem_slot_kind<T>{
 			call_stack_builder.push_call_noop(owner, std::forward<DrawLayerFn>(draw_layer_fn));
 		} else{
 			slot_kind::for_elem(element, [&](const elem& elem_child){
-				elem_child.record_draw_layer(call_stack_builder);
+				elem_child.record_subtree(call_stack_builder);
 			});
 		}
 	}
@@ -103,7 +103,7 @@ struct elem_slot_interface_schema : elem_slot_kind<T>{
 
 	void set_prefer_extent(element_type& element, math::vec2 ext){
 		slot_kind::for_elem(element, [ext](elem& elem_child){
-			elem_child.set_prefer_extent(ext);
+			elem_child.assign_prefer_extent(ext);
 		});
 	}
 
@@ -123,19 +123,19 @@ struct elem_slot_interface_schema : elem_slot_kind<T>{
 		});
 	}
 
-	[[nodiscard]] std::optional<layout::layout_policy> layout_policy(const element_type& element) const noexcept{
+	[[nodiscard]] std::optional<layout::direction> direction(const element_type& element) const noexcept{
 		return slot_kind::elem_or(
 			element,
-			[]() -> std::optional<layout::layout_policy>{
+			[]() -> std::optional<layout::direction>{
 				return std::nullopt;
 			},
-			[](const elem& elem_child) -> std::optional<layout::layout_policy>{
-				return elem_child.get_layout_policy();
+			[](const elem& elem_child) -> std::optional<layout::direction>{
+				return elem_child.get_direction();
 			}
 		);
 	}
 
-	std::optional<math::vec2> pre_acq_size(element_type& element, layout::optional_mastering_extent bound){
+	std::optional<math::vec2> pre_acq_size(element_type& element, layout::constraints bound){
 		return slot_kind::elem_or(
 			element,
 			[]() -> std::optional<math::vec2>{
@@ -193,7 +193,7 @@ namespace detail{
 static_assert(requires(
 	elem_slot_interface_schema_spec<elem_slot_schema_spec_probe, elem>& interface,
 	elem_slot_schema_spec_probe& item,
-	layout::optional_mastering_extent bound){
+	layout::constraints bound){
 	interface.update(item, 0.f);
 	interface.layout_elem(item);
 	interface.set_prefer_extent(item, {});
@@ -280,7 +280,7 @@ struct elem_slot_access : elem_slot_kind<ElementType>{
 	template <typename ValueChildCache>
 	static elem_span exposed_children(const element_type& item, const ValueChildCache& value_child_cache) noexcept{
 		if constexpr(elem_slot_access::is_elem_ptr){
-			return {item.raw_addr(), 1};
+			return *item.raw_addr() ? elem_span{item.raw_addr(), 1} : elem_span{};
 		} else if constexpr(elem_slot_access::is_elem_value){
 			return {&*value_child_cache, 1};
 		} else{
@@ -289,23 +289,23 @@ struct elem_slot_access : elem_slot_kind<ElementType>{
 	}
 
 	static elem_span elem_ptr_children(const element_type& item) noexcept requires(elem_slot_access::is_elem_ptr){
-		return {item.raw_addr(), 1};
+		return *item.raw_addr() ? elem_span{item.raw_addr(), 1} : elem_span{};
 	}
 
 	static elem_span elem_value_children(elem* const* child) noexcept requires(elem_slot_access::is_elem_value){
 		return {child, 1};
 	}
 
-	[[nodiscard]] static std::optional<layout::layout_policy> layout_policy(
+	[[nodiscard]] static std::optional<layout::direction> direction(
 		const interface_type& interface,
 		const element_type& item) noexcept{
-		return interface.layout_policy(item);
+		return interface.direction(item);
 	}
 
 	static std::optional<math::vec2> pre_acq_size(
 		interface_type& interface,
 		element_type& item,
-		layout::optional_mastering_extent bound){
+		layout::constraints bound){
 		return interface.pre_acq_size(item, bound);
 	}
 

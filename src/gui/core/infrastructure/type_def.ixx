@@ -9,6 +9,7 @@ export import mo_yanxi.math.vector2;
 export import mo_yanxi.math.rect_ortho;
 
 import std;
+import mo_yanxi.gui.fx.config;
 
 namespace mo_yanxi::gui{
 
@@ -17,7 +18,7 @@ export using vec2 = math::vec2;
 export using rect = math::frect;
 export using altitude_t = unsigned;
 
-export constexpr std::size_t draw_pass_max_capacity = 8;
+export constexpr std::size_t draw_pass_max_capacity = fx::draw_pass_max_capacity;
 
 export namespace output_channel{
 enum id : std::size_t{

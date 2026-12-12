@@ -176,6 +176,8 @@ struct render_target_mask{
     }
 };
 
+export constexpr std::size_t draw_pass_max_capacity = 8;
+
 export
 struct layer_param{
 	std::uint32_t layer_index;

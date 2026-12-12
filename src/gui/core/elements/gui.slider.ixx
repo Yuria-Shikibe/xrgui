@@ -262,14 +262,17 @@ public:
 		return content_style_;
 	}
 
-    inline void set_drawer(style::target_known_node_ptr<slider1d> style) {
-		sync_run([stl = std::move(style)](slider1d& s) mutable {
-			if(util::try_modify(s.content_style_, std::move(stl))){
-				s.get_scene().notify_display_state_changed(s.get_channel());
-			}
-		});
+    inline void set_drawer(style::target_known_node_ptr<slider1d> next) {
+		set_content_<&slider1d::content_style_>(*this, std::move(next));
+	}
 
-    }
+	void bind_content_style(std::string_view family, std::size_t index = 0) {
+		bind_content_<&slider1d::content_style_>(*this, family, index);
+	}
+	void bind_content_style(std::string_view family, style::family_variant v) {
+		bind_content_style(family, std::to_underlying(v));
+	}
+	void unbind_content_style() { unbind_content_(); }
 
     [[nodiscard]] inline bool is_vertical() const noexcept{
         return is_vertical_;
@@ -279,11 +282,11 @@ public:
         is_vertical_ = vertical;
     }
 
-    inline void set_vertical(layout::layout_policy policy) noexcept{
+    inline void set_vertical(layout::direction policy) noexcept{
         switch(policy){
-        case layout::layout_policy::none: break;
-        case layout::layout_policy::hori_major: is_vertical_ = false; break;
-        case layout::layout_policy::vert_major: is_vertical_ = true; break;
+        case layout::direction::none: break;
+        case layout::direction::vertical: is_vertical_ = true; break;
+        case layout::direction::horizontal: is_vertical_ = false; break;
         }
     }
 
@@ -332,13 +335,17 @@ public:
 		return content_style_;
 	}
 
-	inline void set_drawer(style::target_known_node_ptr<slider2d> style) {
-		sync_run([stl = std::move(style)](slider2d& s) mutable {
-			if(util::try_modify(s.content_style_, std::move(stl))){
-				s.get_scene().notify_display_state_changed(s.get_channel());
-			}
-		});
+	inline void set_drawer(style::target_known_node_ptr<slider2d> next) {
+		set_content_<&slider2d::content_style_>(*this, std::move(next));
 	}
+
+	void bind_content_style(std::string_view family, std::size_t index = 0) {
+		bind_content_<&slider2d::content_style_>(*this, family, index);
+	}
+	void bind_content_style(std::string_view family, style::family_variant v) {
+		bind_content_style(family, std::to_underlying(v));
+	}
+	void unbind_content_style() { unbind_content_(); }
 
     [[nodiscard]] inline math::vec2 get_progress() const noexcept { return expand_to_vec2(bar.get_progress()); }
     [[nodiscard]] inline math::vec2 get_temp_progress() const noexcept { return expand_to_vec2(bar.get_temp_progress()); }

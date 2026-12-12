@@ -28,8 +28,8 @@ private:
 
 public:
 
-	named_slider(scene& scene, elem* parent, layout::layout_policy layout_policy, std::string_view text, const float bar_size, const float bar_handle_size)
-		: head_body(scene, parent, layout_policy){
+	named_slider(scene& scene, elem* parent, layout::direction direction, std::string_view text, const float bar_size, const float bar_handle_size)
+		: head_body(scene, parent, direction){
 
 		create_head([&](label& l){
 			l.set_style();
@@ -43,7 +43,7 @@ public:
 			s.create_back([&](slider1d_with_output& slider){
 				slider.bar_handle_extent[0] = bar_handle_size;
 				slider.set_style();
-				slider.set_vertical(layout_policy);
+				slider.set_vertical(layout::transpose_layout(direction));
 			});
 
 			s.create_back([&](label& value){
@@ -63,16 +63,16 @@ public:
 
 
 
-		set_head_size({layout::size_category::pending, 1});
-		set_body_size({layout::size_category::mastering, bar_size});
+		set_head_size(layout::content());
+		set_body_size(layout::fixed(bar_size));
 	}
 
 	named_slider(scene& scene, elem* parent)
-		: named_slider(scene, parent, layout::layout_policy::hori_major, "Slider", 60){
+		: named_slider(scene, parent, layout::direction::vertical, "Slider", 60){
 	}
 
-	named_slider(scene& scene, elem* parent, layout::layout_policy layout_policy, std::string_view text, const float bar_size)
-		: named_slider(scene, parent, layout_policy, text, bar_size, bar_size * .5f){
+	named_slider(scene& scene, elem* parent, layout::direction direction, std::string_view text, const float bar_size)
+		: named_slider(scene, parent, direction, text, bar_size, bar_size * .5f){
 	}
 
 

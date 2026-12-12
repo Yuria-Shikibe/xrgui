@@ -184,6 +184,8 @@ concept tree_arrow_recordable = requires(const T& value, recorder_t<Domain>& ctx
 export
 template <typename Domain, typename T>
 concept tree_recordable = tree_member_recordable<Domain, T>
+	|| requires(const T& n, recorder_t<Domain>& r) { n.record_draw(r); }
+	|| requires(const T& n, recorder_t<Domain>& r) { n->record_draw(r); }
 	|| tree_arrow_recordable<Domain, T>
 	|| tree_dereferenceable<T>;
 
@@ -204,6 +206,8 @@ concept tree_arrow_queryable = tree_typed_target<T>
 export
 template <typename Domain, typename T>
 concept tree_queryable = tree_member_queryable<Domain, T>
+	|| requires(const T& n, const typed_query_param_t<Domain, node_target_t<T>>& p) { n.query_metrics(p); }
+	|| requires(const T& n, const typed_query_param_t<Domain, node_target_t<T>>& p) { n->query_metrics(p); }
 	|| tree_arrow_queryable<Domain, T>
 	|| tree_dereferenceable<T>;
 
@@ -211,7 +215,7 @@ export
 template <typename Domain, typename T, typename Target>
 concept tree_executable_typed = requires(const T& value, const typed_execute_param_t<Domain, Target>& p) {
 	value.execute(p);
-};
+} || requires(const T& value, const typed_execute_param_t<Domain, Target>& p) { value.direct(p); };
 
 export
 template <typename Domain, typename T>
@@ -248,6 +252,10 @@ struct record_t {
 
 		if constexpr(tree_member_recordable<Domain, T>) {
 			node.record(ctx);
+		} else if constexpr(requires { node.record_draw(ctx); }) {
+			node.record_draw(ctx);
+		} else if constexpr(requires { node->record_draw(ctx); }) {
+			node->record_draw(ctx);
 		} else if constexpr(tree_arrow_recordable<Domain, T>) {
 			node->record(ctx);
 		} else if constexpr(tree_dereferenceable<T>) {
@@ -269,7 +277,8 @@ struct execute_t {
 		if(!behavior::present<Domain>(node)) {
 			return;
 		}
-		node.execute(p);
+		if constexpr(requires { node.execute(p); }) node.execute(p);
+		else node.direct(p);
 	}
 };
 
@@ -285,6 +294,10 @@ struct query_t {
 
 		if constexpr(tree_member_queryable<Domain, T>) {
 			return node.query(p);
+		} else if constexpr(requires { node.query_metrics(p); }) {
+			return node.query_metrics(p);
+		} else if constexpr(requires { node->query_metrics(p); }) {
+			return node->query_metrics(p);
 		} else if constexpr(tree_arrow_queryable<Domain, T>) {
 			return node->query(p);
 		} else if constexpr(tree_dereferenceable<T>) {
@@ -308,83 +321,41 @@ constexpr inline cpo::query_t<Domain> query{};
 export
 template <typename Domain>
 struct tree_inplace_vtable {
-	using func_signature = void*(void* val, void* t);
-	using query_signature = query_result_t<Domain>(*)(const void* val, const query_param_t<Domain>& p) noexcept;
-	using execute_signature = void(*)(const void* val, const mutable_param_t<Domain>& p,
-	                                  const immutable_args_t<Domain>& args) noexcept;
+	using entry = tree_inplace_vtable;
+	void (*destroy)(void*) noexcept;
+	void* (*clone_with_ownership)(const void*);
+	void (*record)(const void*, recorder_t<Domain>&);
+	void (*execute)(const void*, const mutable_param_t<Domain>&, const immutable_args_t<Domain>&);
+	query_result_t<Domain> (*query)(const void*, const query_param_t<Domain>&) noexcept;
+	bool dynamic_query;
 
-private:
-	func_signature* func_ptr_{};
-	query_signature query_func_ptr_{};
-	execute_signature execute_func_ptr_{};
-
-public:
-	[[nodiscard]] void* clone_with_ownership(const void* val) const {
-		return func_ptr_(const_cast<void*>(val), nullptr);
-	}
-
-	void record(const void* val, recorder_t<Domain>& ctx) const {
-		func_ptr_(const_cast<void*>(val), &ctx);
-	}
-
-	void destroy(void* val) const noexcept {
-		func_ptr_(nullptr, val);
-	}
-
-	[[nodiscard]] query_result_t<Domain> query(const void* val, const query_param_t<Domain>& p) const noexcept {
-		if(query_func_ptr_ == nullptr) {
-			return Domain::empty_query_result();
-		}
-		return query_func_ptr_(val, p);
-	}
-
-	void execute(const void* val, const mutable_param_t<Domain>& p, const immutable_args_t<Domain>& args) const noexcept {
-		execute_func_ptr_(val, p, args);
-	}
-
-	template <typename EntryType, std::derived_from<EntryType> Ty,
-	          std::invocable<const Ty&, recorder_t<Domain>&> RecordFn>
-	[[nodiscard]] constexpr static tree_inplace_vtable create(RecordFn) noexcept {
-		static constexpr auto cast_to_ty = [](void* t) static noexcept -> Ty* {
-			return static_cast<Ty*>(static_cast<EntryType*>(t));
+	template<class Base, class Ty>
+	[[nodiscard]] static const entry& table() noexcept {
+		static constexpr auto cast = [](const void* p) static -> const Ty& {
+			return *static_cast<const Ty*>(static_cast<const Base*>(p));
 		};
-
-		tree_inplace_vtable rst;
-		rst.func_ptr_ = +[](void* val, void* t) static -> void* {
-			if(val == nullptr) {
-				auto* self = cast_to_ty(t);
-				delete self;
-				return self;
-			}
-
-			if(t == nullptr) {
-				return static_cast<EntryType*>(new Ty(std::as_const(*cast_to_ty(val))));
-			}
-
-			assert(val != nullptr);
-			assert(t != nullptr);
-			auto& ctx = *static_cast<recorder_t<Domain>*>(t);
-			auto& ty = std::as_const(*cast_to_ty(val));
-			std::invoke(RecordFn{}, ty, ctx);
-			return val;
+		static constexpr entry ops{
+			[](void* p) static noexcept { delete static_cast<Ty*>(static_cast<Base*>(p)); },
+			[](const void* p) static -> void* {
+				if constexpr(std::is_copy_constructible_v<Ty>) return static_cast<Base*>(new Ty(cast(p)));
+				else throw std::logic_error{"Cannot clone a move-only tree"};
+			},
+			[](const void* p, recorder_t<Domain>& ctx) static {
+				behavior::record<Domain>(cast(p), ctx);
+			},
+			[](const void* p, const mutable_param_t<Domain>& arg, const immutable_args_t<Domain>& args) static {
+				if constexpr(tree_executable<Domain, Ty>)
+					behavior::execute<Domain>(cast(p), Domain::template make_execute_param<node_target_t<Ty>>(arg, args));
+			},
+			[](const void* p, const query_param_t<Domain>& q) static noexcept {
+				return behavior::query<Domain>(cast(p), Domain::template make_query_param<node_target_t<Ty>>(q));
+			},
+			[] {
+				if constexpr(requires { Ty::dynamic_query; }) return Ty::dynamic_query;
+				else return tree_queryable<Domain, Ty>;
+			}()
 		};
-		rst.query_func_ptr_ = +[](const void* val, const query_param_t<Domain>& p) static noexcept -> query_result_t<Domain> {
-			assert(val != nullptr);
-			auto& ty = std::as_const(*cast_to_ty(const_cast<void*>(val)));
-			if constexpr(tree_queryable<Domain, Ty>) {
-				return behavior::query<Domain>(ty, Domain::template make_query_param<node_target_t<Ty>>(p));
-			} else {
-				return Domain::empty_query_result();
-			}
-		};
-		rst.execute_func_ptr_ = +[](const void* val, const mutable_param_t<Domain>& p,
-		                            const immutable_args_t<Domain>& args) static noexcept {
-			auto& ty = std::as_const(*cast_to_ty(const_cast<void*>(val)));
-			if constexpr(tree_executable<Domain, Ty>) {
-				behavior::execute<Domain>(ty, Domain::template make_execute_param<node_target_t<Ty>>(p, args));
-			}
-		};
-		return rst;
+		return ops;
 	}
 };
 
@@ -394,37 +365,31 @@ struct tree_node_deleter;
 
 export
 template <typename Domain>
-struct tree_refable_node_base : referenced_object_persistable {
+struct tree_refable_node_base : referenced_value_atomic {
 	friend tree_node_deleter<Domain>;
 
 protected:
-	tree_inplace_vtable<Domain> vtable;
+	const tree_inplace_vtable<Domain>* vtable;
 
 public:
-	[[nodiscard]] explicit tree_refable_node_base(const tree_inplace_vtable<Domain>& table)
-		: vtable(table) {
-	}
+	explicit tree_refable_node_base(const tree_inplace_vtable<Domain>& table) noexcept : vtable(&table) {}
 
-	[[nodiscard]] tree_refable_node_base(const tree_inplace_vtable<Domain>& table,
-	                                     const tags::persistent_tag_t& persistent_tag)
-		: referenced_object_persistable(persistent_tag),
-		  vtable(table) {
-	}
+	[[nodiscard]] bool has_dynamic_query() const noexcept { return vtable->dynamic_query; }
 
 	void record(recorder_t<Domain>& ctx) const {
-		vtable.record(this, ctx);
+		vtable->record(this, ctx);
 	}
 
-	void execute(const mutable_param_t<Domain>& p, const immutable_args_t<Domain>& args) const noexcept {
-		vtable.execute(this, p, args);
+	void execute(const mutable_param_t<Domain>& p, const immutable_args_t<Domain>& args) const {
+		vtable->execute(this, p, args);
 	}
 
 	[[nodiscard]] query_result_t<Domain> query(const query_param_t<Domain>& p = {}) const noexcept {
-		return vtable.query(this, p);
+		return vtable->query(this, p);
 	}
 
 	[[nodiscard]] tree_refable_node_base* clone_with_ownership() const {
-		return static_cast<tree_refable_node_base*>(vtable.clone_with_ownership(this));
+		return static_cast<tree_refable_node_base*>(vtable->clone_with_ownership(this));
 	}
 };
 
@@ -432,7 +397,7 @@ export
 template <typename Domain>
 struct tree_node_deleter {
 	static void operator()(const tree_refable_node_base<Domain>* node) noexcept {
-		node->vtable.destroy(const_cast<tree_refable_node_base<Domain>*>(node));
+		node->vtable->destroy(const_cast<tree_refable_node_base<Domain>*>(node));
 	}
 };
 
@@ -463,7 +428,7 @@ struct typed_node_ptr {
 		}
 	}
 
-	void execute(const typed_execute_param_t<Domain, T>& p) const noexcept {
+	void execute(const typed_execute_param_t<Domain, T>& p) const {
 		if(ptr) {
 			ptr->execute(Domain::template mutable_param_from_execute_param<T>(p),
 			             Domain::template immutable_args_from_execute_param<T>(p));
@@ -480,6 +445,7 @@ struct typed_node_ptr {
 	}
 
 	[[nodiscard]] typed_node_ptr copy() const {
+		if(!ptr) return {};
 		return typed_node_ptr{{*ptr->clone_with_ownership()}};
 	}
 };
@@ -489,24 +455,14 @@ template <typename Domain, typename Derived>
 struct tree_node : tree_refable_node_base<Domain> {
 	using base_type = tree_refable_node_base<Domain>;
 
-	[[nodiscard]] constexpr static tree_inplace_vtable<Domain> make_vtable() noexcept {
-		return tree_inplace_vtable<Domain>::template create<base_type, Derived>(behavior::record<Domain>);
-	}
-
-	[[nodiscard]] tree_node()
-		: base_type(make_vtable()) {
-	}
-
-	[[nodiscard]] explicit tree_node(const tags::persistent_tag_t& persistent_tag)
-		: base_type(make_vtable(), persistent_tag) {
-	}
+	tree_node() : base_type(tree_inplace_vtable<Domain>::template table<base_type, Derived>()) {}
 
 	[[nodiscard]] tree_type_erased_ptr<Domain> make_shared_ptr() noexcept {
 		return tree_type_erased_ptr<Domain>{static_cast<base_type&>(*this)};
 	}
 
 	[[nodiscard]] std::unique_ptr<Derived> clone() const {
-		return std::unique_ptr{static_cast<Derived*>(static_cast<base_type*>(this->vtable.clone_with_ownership(this)))};
+		return std::unique_ptr<Derived>{static_cast<Derived*>(static_cast<base_type*>(this->vtable->clone_with_ownership(this)))};
 	}
 };
 
@@ -531,7 +487,7 @@ struct bound_tree_node : tree_node<Domain, bound_tree_node<Domain, Comp>> {
 		behavior::record<Domain>(comp, ctx);
 	}
 
-	void execute(const typed_execute_param_t<Domain, target_type>& p) const noexcept {
+	void execute(const typed_execute_param_t<Domain, target_type>& p) const {
 		behavior::execute<Domain>(comp, p);
 	}
 
@@ -573,15 +529,21 @@ struct tree_fork {
 	}
 
 	void record(recorder_t<Domain>& ctx) const {
-		for(const auto& child : children) {
+		if constexpr(tree_recordable<Domain, value_type>) for(const auto& child : children) {
 			behavior::record<Domain>(child, ctx);
 		}
 	}
 
 	FORCE_INLINE void execute(const typed_execute_param_t<Domain, target_type>& p) const {
-		for(const auto& child : children) {
+		if constexpr(tree_executable<Domain, value_type>) for(const auto& child : children) {
 			behavior::execute<Domain>(child, p);
 		}
+	}
+	[[nodiscard]] query_result_t<Domain> query(const typed_query_param_t<Domain, target_type>& p = {}) const noexcept {
+		auto result = Domain::empty_query_result();
+		if constexpr(tree_queryable<Domain, value_type>) for(const auto& child : children)
+			Domain::merge_query_result(result, behavior::query<Domain>(child, p));
+		return result;
 	}
 };
 

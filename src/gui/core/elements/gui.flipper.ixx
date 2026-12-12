@@ -13,7 +13,7 @@ struct flipper : elem{
 	std::size_t current_active_index_{};
 
 private:
-	layout::expand_policy expand_policy_{};
+	layout::sizing sizing_{};
 
 	elem_ptr& get_active_elem_ptr(){
 		return candidates_[current_active_index_];
@@ -32,14 +32,14 @@ public:
 		return *get_active_elem_ptr();
 	}
 
-	[[nodiscard]] layout::expand_policy get_expand_policy() const noexcept{
-		return expand_policy_;
+	[[nodiscard]] layout::sizing get_sizing() const noexcept{
+		return sizing_;
 	}
 
-	void set_expand_policy(const layout::expand_policy expand_policy){
-		if(util::try_modify(expand_policy_, expand_policy)){
+	void set_sizing(const layout::sizing sizing){
+		if(util::try_modify(sizing_, sizing)){
 			notify_layout_changed(propagate_mask::upper);
-			if(expand_policy == layout::expand_policy::passive){
+			if(sizing == layout::sizing::assigned){
 				layout_state.intercept_lower_to_isolated = true;
 			} else{
 				layout_state.intercept_lower_to_isolated = false;
@@ -82,7 +82,7 @@ public:
 	void record_draw_layer(draw_recorder& call_stack_builder) const override{
 		elem::record_draw_layer(call_stack_builder);
 		if(const auto* active = get_active_elem_ptr().get()){
-			active->record_draw_layer(call_stack_builder);
+			active->record_subtree(call_stack_builder);
 		}
 	}
 
@@ -161,8 +161,8 @@ public:
 	}
 
 protected:
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override{
-		if(expand_policy_ == layout::expand_policy::passive) return std::nullopt;
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
+		if(sizing_ == layout::sizing::assigned) return std::nullopt;
 
 		auto* active = get_active_elem_ptr().get();
 		if(active == nullptr){
@@ -170,7 +170,7 @@ protected:
 		}
 		auto rst = active->pre_acquire_size(extent);
 		if(!rst) return rst;
-		return util::select_prefer_extent(expand_policy_ == layout::expand_policy::prefer, rst.value(),
+		return util::select_prefer_extent(sizing_ == layout::sizing::prefer, rst.value(),
 			get_prefer_extent());
 	}
 };

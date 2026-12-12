@@ -1,5 +1,6 @@
 export module mo_yanxi.gui.cfg.builtin.log_channels;
 
+import std;
 import mo_yanxi.log;
 
 namespace mo_yanxi::gui::cfg::builtin{

@@ -89,22 +89,22 @@ inline math::vec2 flipY(math::vec2 pos_in_valid, const float height_in_valid, co
 }
 
 export
-[[nodiscard]] constexpr layout::layout_policy layout_policy_or_none(
-	const std::optional<layout::layout_policy> policy
+[[nodiscard]] constexpr layout::direction direction_or_none(
+	const std::optional<layout::direction> policy
 ) noexcept{
-	return policy.value_or(layout::layout_policy::none);
+	return policy.value_or(layout::direction::none);
 }
 
 export
 template <typename Specifier>
-	requires requires(const Specifier specifier, const layout::layout_policy policy){
+	requires requires(const Specifier specifier, const layout::direction policy){
 		{ specifier.cache_from(policy) };
 	}
 [[nodiscard]] auto cache_layout_specifier_from_parent(
 	const Specifier specifier,
-	const std::optional<layout::layout_policy> parent_policy
+	const std::optional<layout::direction> parent_policy
 ){
-	return specifier.cache_from(layout_policy_or_none(parent_policy));
+	return specifier.cache_from(direction_or_none(parent_policy));
 }
 
 export
@@ -159,12 +159,12 @@ export
 template <
 	typename State,
 	typename ParentPolicyFn,
-	std::invocable<layout::layout_policy, layout::layout_specifier> SpecifierFn,
-	std::invocable<layout::layout_policy> PolicyFn,
-	std::invocable<std::invoke_result_t<PolicyFn&&, layout::layout_policy>> ChangedFn>
-	requires std::is_invocable_r_v<layout::layout_policy, ParentPolicyFn&&> && std::assignable_from<State&, const std::invoke_result_t<PolicyFn&&, layout::layout_policy>&>
-bool update_layout_policy_setting(
-	const layout::layout_policy_setting setting,
+	std::invocable<layout::direction, layout::layout_specifier> SpecifierFn,
+	std::invocable<layout::direction> PolicyFn,
+	std::invocable<std::invoke_result_t<PolicyFn&&, layout::direction>> ChangedFn>
+	requires std::is_invocable_r_v<layout::direction, ParentPolicyFn&&> && std::assignable_from<State&, const std::invoke_result_t<PolicyFn&&, layout::direction>&>
+bool update_direction_setting(
+	const layout::direction_setting setting,
 	State& state,
 	ParentPolicyFn&& get_parent_policy_fn,
 	SpecifierFn&& specifier_fn,

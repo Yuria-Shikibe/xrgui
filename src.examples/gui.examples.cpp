@@ -161,7 +161,7 @@ public:
 	[[nodiscard]] fps_counter_label(scene& scene, elem* parent)
 		: label(scene, parent){
 		interactivity = interactivity_flag::disabled;
-		set_expand_policy(layout::expand_policy::passive);
+		set_sizing(layout::sizing::assigned);
 		set_fit_type(label_fit_type::scl);
 		set_max_extent({160.f, 44.f});
 		auto pad = gui::border_t{};
@@ -344,7 +344,7 @@ public:
 
 	[[nodiscard]] csv_file_reader(scene& scene, elem* parent)
 		: head_body(scene, parent){
-		set_expand_policy(layout::expand_policy::passive);
+		set_sizing(layout::sizing::assigned);
 
 		create_head([this](button<direct_label>& b){
 			b.set_tokenized_text({"Select File"});
@@ -353,8 +353,8 @@ public:
 				this->path_node_.node.overlay = &e.get_scene().create_overlay(
 					{
 						.extent = {
-							{layout::size_category::passive, .95f},
-							{layout::size_category::passive, .95f}
+							layout::relative(.95f),
+							layout::relative(.95f)
 						},
 						.align = align::pos::center,
 					}, [this](cpd::file_selector& e){
@@ -723,11 +723,11 @@ ui_outputs build_main_ui(
 				test_entry{
 					"markdown preview", [&image_atlas](scroll_adaptor<sequence>& pane){
 						pane.set_overlay_bar(true);
-						pane.set_layout_spec(layout::layout_policy::none);
+						pane.set_layout_spec(layout::direction::none);
 						auto& seq = pane.get_elem();
 						seq.set_style();
-						seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::layout_policy::hori_major));
-						seq.template_cell.set_pending();
+						seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::direction::vertical));
+						seq.template_cell.fit_content();
 					seq.template_cell.set_pad({8.f, 8.f});
 
 					const auto path = std::filesystem::current_path().append("assets/markdown/preview.md").make_preferred();
@@ -754,7 +754,7 @@ ui_outputs build_main_ui(
 						pane.set_style();
 						pane.set_overlay_bar(true);
 						auto& t = pane.get_elem();
-						t.set_expand_policy(layout::expand_policy::prefer);
+						t.set_sizing(layout::sizing::prefer);
 						t.set_style();
 						t.template_cell.set_pad(4);
 
@@ -762,24 +762,24 @@ ui_outputs build_main_ui(
 						}).cell().set_size({60, 60});
 
 						t.create_back([](gui::sequence& e){
-							e.set_expand_policy(layout::expand_policy::passive);
-							e.template_cell.set_size({layout::size_category::scaling});
+							e.set_sizing(layout::sizing::assigned);
+							e.template_cell.set_size(layout::aspect());
 							e.template_cell.set_pad({4, 4});
 							util::sync_set_elem_style(e, style::family_variant::accepted);
 							e.emplace_back<elem>();
 							e.emplace_back<elem>();
 							e.emplace_back<elem>();
 							e.emplace_back<elem>();
-						}, layout::layout_policy::vert_major).cell().set_width(400);
+						}, layout::direction::horizontal).cell().set_width(400);
 						t.end_line();
 
 						t.emplace_back<elem>().cell().set_height(120);
-						t.emplace_back<elem>().cell().set_width(200).unsaturate_cell_align = align::pos::right;
+						t.emplace_back<elem>().cell().set_width(200).slot_align = align::pos::right;
 						t.end_line();
 
 						{
 							auto sep = t.emplace_back<row_separator>();
-							sep.cell().set_height(20).set_width_passive(.85f).saturate = true;
+							sep.cell().set_height(20).width(layout::relative(.85f)).span_line = true;
 							sep.cell().margin.set_vert(4);
 							sep.cell().set_end_line();
 						}
@@ -788,24 +788,24 @@ ui_outputs build_main_ui(
 						t.create_back([](gui::label& e){
 							e.set_fit_type(label_fit_type::fix);
 							e.set_text("Test Test Test Test Test Test Test Test Test Test ");
-						}).cell().set_pending({false, true});
+						}).cell().fit_content({false, true});
 					}
 				},
 				test_entry{
 					"flex wrap", [](split_pane& p){
-						p.set_expand_policy(layout::expand_policy::passive);
-						p.set_layout_spec(layout::layout_policy::vert_major);
+						p.set_sizing(layout::sizing::assigned);
+						p.set_layout_spec(layout::direction::horizontal);
 						p.create_head([](scroll_adaptor<flex_wrap>& pane){
 							pane.set_style();
 							pane.set_overlay_bar(true);
-							pane.set_layout_spec(layout::layout_policy::none);
+							pane.set_layout_spec(layout::direction::none);
 
 							auto& wrap = pane.get_elem();
 							// wrap.set_style();
-							wrap.set_layout_spec(layout::layout_policy::hori_major);
-							wrap.set_expand_policy(layout::expand_policy::resize_to_fit);
-							wrap.set_line_spacing(12.f);
-							wrap.template_cell.set_pad(8.f);
+							wrap.set_layout_spec(layout::direction::horizontal);
+							wrap.set_sizing(layout::sizing::intrinsic);
+							wrap.set_line_gap(12.f);
+							wrap.set_gap(16.f);
 
 							constexpr std::array item_sizes{
 									math::vec2{120.f, 52.f},
@@ -827,13 +827,13 @@ ui_outputs build_main_ui(
 									l.text_entire_align = align::pos::center;
 									l.set_text(std::format("tile {}", idx));
 								});
-								tile.cell().set_size(size);
+								tile.cell().set_size(size.x).set_cross_size(layout::fixed(size.y));
 								if(idx % 3 == 0){
-									tile.cell().unsaturate_cell_align = align::pos::top_center;
+									tile.cell().align_self = layout::item_align::start;
 								} else if(idx % 3 == 1){
-									tile.cell().unsaturate_cell_align = align::pos::center;
+									tile.cell().align_self = layout::item_align::center;
 								} else{
-									tile.cell().unsaturate_cell_align = align::pos::bottom_center;
+									tile.cell().align_self = layout::item_align::end;
 								}
 							}
 						});
@@ -847,8 +847,9 @@ ui_outputs build_main_ui(
 					}
 				},
 				test_entry{
-					"text input", [&](scroll_pane& pane){
-						pane.create([&](sequence& sequence){
+					"text input", [&](scroll_adaptor<sequence>& pane){
+						{
+							auto& sequence = pane.get_item();
 							sequence.template_cell.set_pad({4, 4});
 
 							auto slider = sequence.emplace_back<slider1d_with_output>();
@@ -882,7 +883,7 @@ ui_outputs build_main_ui(
 							{
 								auto label = sequence.create_back([&](direct_label& l){
 								});
-								label.cell().set_pending();
+								label.cell().fit_content();
 
 								auto& ln = react_flow::attach(label.elem(), std::in_place_type<direct_label_text_prov>, label.elem());
 								auto& trans = react_flow::attach(label.elem(), react_flow::make_transformer(
@@ -893,9 +894,9 @@ ui_outputs build_main_ui(
 								sequence.create_back([&](text_edit_prov& area){
 									area.set_on_changed_interval(30.f);
 									react_flow::connect_chain(area.get_provider(), trans, ln);
-								}).cell().set_pending();
+								}).cell().fit_content();
 							}
-						});
+						}
 					}
 				},
 				test_entry{
@@ -907,12 +908,12 @@ ui_outputs build_main_ui(
 						sequence& s = pane.get_elem();
 						pane.set_style();
 
-						s.set_expand_policy(layout::expand_policy::prefer);
-						s.template_cell.set_pending();
+						s.set_sizing(layout::sizing::prefer);
+						s.template_cell.fit_content();
 						s.template_cell.pad = {16, 4};
 						s.set_has_smooth_pos_animation(false);
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "Bloom Sample Scale", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -928,7 +929,7 @@ ui_outputs build_main_ui(
 						}
 
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "BloomSrcFactor", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -947,7 +948,7 @@ ui_outputs build_main_ui(
 						}
 
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "BloomDstFactor", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -963,7 +964,7 @@ ui_outputs build_main_ui(
 						}
 
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "BloomMixFactor", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -976,7 +977,7 @@ ui_outputs build_main_ui(
 						}
 
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "HighlightThres", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -991,7 +992,7 @@ ui_outputs build_main_ui(
 						}
 
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "HighlightSmooth", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -1007,7 +1008,7 @@ ui_outputs build_main_ui(
 						}
 
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "Contrast", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -1018,7 +1019,7 @@ ui_outputs build_main_ui(
 							result.tonemap_contrast = &hdl->get_slider_provider();
 						}
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "Exposure", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -1032,7 +1033,7 @@ ui_outputs build_main_ui(
 							result.tonemap_exposure = &hdl->get_slider_provider();
 						}
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "Saturation", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -1043,7 +1044,7 @@ ui_outputs build_main_ui(
 							result.tonemap_saturation = &hdl->get_slider_provider();
 						}
 						{
-							auto hdl = s.emplace_back<cpd::named_slider>(layout::layout_policy::hori_major,
+							auto hdl = s.emplace_back<cpd::named_slider>(layout::direction::vertical,
 							                                             "Gamma", 50.f);
 							hdl->set_style();
 							hdl->get_slider().set_smooth_drag(true);
@@ -1060,15 +1061,15 @@ ui_outputs build_main_ui(
 				},
 				test_entry{
 					"collapsers", [&](scroll_adaptor<sequence>& pane){
-						pane.set_layout_spec(layout::layout_specifier::fixed(layout::layout_policy::vert_major));
+						pane.set_layout_spec(layout::layout_specifier::fixed(layout::direction::horizontal));
 
 						sequence& s = pane.get_elem();
 						s.set_layout_spec(
-							layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major));
+							layout::directional_layout_specifier::fixed(layout::direction::horizontal));
 
 						s.set_style();
-						s.set_expand_policy(layout::expand_policy::prefer);
-						s.template_cell.set_pending();
+						s.set_sizing(layout::sizing::prefer);
+						s.template_cell.fit_content();
 						s.template_cell.set_pad({6.f});
 
 						for(int i = 0; i < 14; ++i){
@@ -1104,14 +1105,8 @@ ui_outputs build_main_ui(
 													if(event.key.on_release()){
 														get_scene().create_overlay({
 																.extent = {
-																	{
-																		layout::size_category::passive,
-																		.4f
-																	},
-																	{
-																		layout::size_category::scaling,
-																		1.f
-																	}
+																	layout::relative(.4f),
+																	layout::aspect(1.f)
 																},
 																.align = align::pos::center,
 															}, [](table& e){
@@ -1142,10 +1137,10 @@ ui_outputs build_main_ui(
 				},
 				test_entry{
 					"menu", [](menu& menu){
-						menu.set_expand_policy(layout::expand_policy::passive);
+						menu.set_sizing(layout::sizing::assigned);
 						menu.set_head_size(90);
 						menu.set_style();
-						menu.get_head_template_cell().set_pending().set_pad({4, 4});
+						menu.get_head_template_cell().fit_content().set_pad({4, 4});
 
 						for(int i = 0; i < 4; ++i){
 							auto hdl = menu.create_back(
@@ -1155,7 +1150,7 @@ ui_outputs build_main_ui(
 									e.set_text(std::format("chunk by {}", i));
 								}, [&](sequence& e){
 									e.set_has_smooth_pos_animation(true);
-									e.set_expand_policy(layout::expand_policy::passive);
+									e.set_sizing(layout::sizing::assigned);
 									e.template_cell.set_pad({4, 4});
 									for(int j = 0; j < i + 1; ++j){
 										e.emplace_back<elem>();
@@ -1166,13 +1161,14 @@ ui_outputs build_main_ui(
 				},
 				test_entry{
 					"pie menu", [](pie_menu_demo_area& area){
-						area.set_expand_policy(layout::expand_policy::prefer);
+						area.set_sizing(layout::sizing::prefer);
 					}
 				},
 				test_entry{
-					"table/check box", [](scroll_pane& pane){
-						pane.create([](table& table){
-							table.set_expand_policy(layout::expand_policy::prefer);
+					"table/check box", [](scroll_adaptor<table>& pane){
+						{
+							auto& table = pane.get_item();
+							table.set_sizing(layout::sizing::prefer);
 							table.set_entire_align(align::pos::center);
 							table.template_cell.pad.set(4);
 
@@ -1192,7 +1188,7 @@ ui_outputs build_main_ui(
 								auto check_box = table.emplace_back<gui::check_box>(std::in_place);
 								check_box->icons[1].components.color = {graphic::colors::pale_green};
 								check_box.cell().set_size({60, 60});
-								check_box.cell().unsaturate_cell_align = align::pos::none;
+								check_box.cell().slot_align = align::pos::none;
 
 								auto receiver = table.emplace_back<label>();
 								receiver->set_fit();
@@ -1215,7 +1211,7 @@ ui_outputs build_main_ui(
 
 							{
 								auto sep = table.emplace_back<row_separator>();
-								sep.cell().set_height(20).set_width_passive(.85f).saturate = true;
+								sep.cell().set_height(20).width(layout::relative(.85f)).span_line = true;
 								sep.cell().margin.set_vert(4);
 								sep.cell().set_end_line();
 							}
@@ -1223,13 +1219,13 @@ ui_outputs build_main_ui(
 							{
 								auto sep = table.create_back([](overflow_sequence& seq){
 									seq.set_layout_spec(
-										layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major));
+										layout::directional_layout_specifier::fixed(layout::direction::horizontal));
 									seq.template_cell.set_size(120).set_pad({2, 2});
 									auto [_, cell] = seq.create_overflow_elem([](icon_frame& i){
 										i.set_style(style::family_variant::base_only);
 										i.interactivity = interactivity_flag::enabled;
 									}, assets::builtin::shape_id::more);
-									cell.set_size({layout::size_category::scaling});
+									cell.set_size(layout::aspect());
 
 									for(unsigned i = 0; i < 12; ++i){
 										seq.create_back(
@@ -1238,9 +1234,9 @@ ui_outputs build_main_ui(
 												c.head().set_pad(8);
 												c.set_pad(8);
 												c.set_body_size(200);
-												c.set_head_size({layout::size_category::scaling});
+												c.set_head_size(layout::aspect());
 											},
-											layout::layout_policy::vert_major,
+											layout::direction::horizontal,
 											element_create_pacakge{
 												[](elem& l){
 													l.set_style();
@@ -1252,23 +1248,23 @@ ui_outputs build_main_ui(
 													l.set_fit_type(label_fit_type::fix);
 													l.set_text(std::format("{}", i));
 												}
-											}).cell().set_pending();
+											}).cell().fit_content();
 									}
 									seq.set_split_index(2);
 								});
-								sep.cell().set_height(80).saturate = true;
+								sep.cell().set_height(80).span_line = true;
 								sep.cell().margin.set_vert(4);
 								sep.cell().set_end_line();
 							}
 
-							table.emplace_back<elem>().cell().set_width(120).set_pending({false, true});
+							table.emplace_back<elem>().cell().set_width(120).fit_content({false, true});
 							table.create_back([](cpd::click_collapser& c){
 								                  c.head().set_pad(8);
 								                  c.set_pad(8);
-								                  c.set_body_size({layout::size_category::pending});
+								                  c.set_body_size(layout::content());
 								                  c.set_head_size(80);
 							                  },
-							                  layout::layout_policy::hori_major,
+							                  layout::direction::vertical,
 							                  element_create_pacakge{
 								                  [](label& l){
 									                  l.set_style();
@@ -1282,7 +1278,7 @@ ui_outputs build_main_ui(
 									                  l.set_text("Collapser Showcase");
 								                  }
 							                  })
-							     .cell().set_pending({false, true}).set_width_passive();
+							     .cell().fit_content({false, true}).width(layout::fill());
 
 							table.end_line();
 
@@ -1291,15 +1287,19 @@ ui_outputs build_main_ui(
 								table.emplace_back<elem>();
 								table.end_line();
 							}
-						});
+						}
 					}
 				},
 				test_entry{
-					"grid", [](scroll_pane& pane){
-						pane.create(
-							[](grid& table){
+					"grid", [](scroll_adaptor<grid>& pane){
+						{
+								auto& table = pane.get_item();
+							table.set_extent_spec(math::vector2<grid_dim_spec>{
+								repeat_track{6, {layout::fixed(300.f), {4, 4}}},
+								repeat_track{8, {layout::fill(), {4, 4}}}
+							});
 								table.set_has_smooth_pos_animation(true);
-								table.set_expand_policy(layout::expand_policy::prefer);
+								table.set_sizing(layout::sizing::prefer);
 								table.emplace_back<elem>().cell().extent = {
 										{.type = grid_extent_type::src_extent, .desc = {0, 2},},
 										{.type = grid_extent_type::src_extent, .desc = {0, 1},},
@@ -1328,11 +1328,8 @@ ui_outputs build_main_ui(
 										{.type = grid_extent_type::src_extent, .desc = {5, 6},},
 										{.type = grid_extent_type::margin, .desc = {0, 0},},
 									};
-							}, math::vector2<grid_dim_spec>{
-								grid_uniformed_mastering{6, 300.f, {4, 4}},
-								grid_uniformed_passive{8, {4, 4}}
-							});
-						pane.set_layout_spec(layout::layout_specifier::fixed(layout::layout_policy::vert_major));
+							}
+						pane.set_layout_spec(layout::layout_specifier::fixed(layout::direction::horizontal));
 					}
 				},
 				test_entry{
@@ -1363,14 +1360,14 @@ Edge Cases:
 4. Colon in arg: {log:Time:12:00} (Name="log", Arg="Time:12:00")
 )";
 
-						table.set_expand_policy(layout::expand_policy::passive);
+						table.set_sizing(layout::sizing::assigned);
 						using namespace std::literals;
 						table.create_head([](split_pane& inner){
-							inner.set_expand_policy(layout::expand_policy::passive);
+							inner.set_sizing(layout::sizing::assigned);
 							inner.create_head([](scroll_adaptor<label>& p){
 								auto& l = p.get_elem();
 								l.set_style();
-								l.set_expand_policy(layout::expand_policy::prefer);
+								l.set_sizing(layout::sizing::prefer);
 								l.set_fit(false);
 								l.set_text(test_text);
 							});
@@ -1379,43 +1376,45 @@ Edge Cases:
 								auto& l = p.get_elem();
 								l.set_style();
 								l.set_tokenizer_tag(typesetting::tokenize_tag::raw);
-								l.set_expand_policy(layout::expand_policy::prefer);
+								l.set_sizing(layout::sizing::prefer);
 								l.set_fit(false);
 								l.set_text(test_text);
-								p.set_layout_spec(layout::layout_specifier::fixed(layout::layout_policy::vert_major));
+								p.set_layout_spec(layout::layout_specifier::fixed(layout::direction::horizontal));
 							});
-							inner.set_layout_spec(layout::layout_specifier::fixed(layout::layout_policy::hori_major));
+							inner.set_layout_spec(layout::layout_specifier::fixed(layout::direction::vertical));
 						});
 
 
 						table.create_body([](split_pane& inner){
-							inner.set_expand_policy(layout::expand_policy::passive);
-							inner.create_head([](scroll_pane& label){
-								label.create([](gui::label& l){
+							inner.set_sizing(layout::sizing::assigned);
+							inner.create_head([](scroll_adaptor<gui::label>& label){
+								{
+									auto& l = label.get_item();
 									l.set_style();
-									l.set_expand_policy(layout::expand_policy::prefer);
+									l.set_sizing(layout::sizing::prefer);
 									l.set_fit(false);
 									l.set_typesetting_config(typesetting::layout_config{
 											.direction = typesetting::layout_direction::rtl,
 										});
 									l.set_text(test_text);
-								});
+								}
 							});
-							inner.create_body([](scroll_pane& label){
+							inner.create_body([](scroll_adaptor<gui::label>& label){
 								label.set_overlay_bar(true);
-								label.create([&](gui::label& l){
+								{
+									auto& l = label.get_item();
 									l.set_style();
-									l.set_expand_policy(layout::expand_policy::prefer);
+									l.set_sizing(layout::sizing::prefer);
 									l.set_fit(false);
 									l.set_typesetting_config(typesetting::layout_config{
 											.direction = typesetting::layout_direction::btt
 										});
 									l.set_text(test_text);
-								});
+								}
 								label.set_layout_spec(
-									layout::layout_specifier::fixed(layout::layout_policy::vert_major));
+									layout::layout_specifier::fixed(layout::direction::horizontal));
 							});
-							inner.set_layout_spec(layout::layout_specifier::fixed(layout::layout_policy::hori_major));
+							inner.set_layout_spec(layout::layout_specifier::fixed(layout::direction::vertical));
 						});
 					}
 				},
@@ -1424,9 +1423,9 @@ Edge Cases:
 						table.set_style();
 						table.set_self_border(gui::border_t{}.set(16));
 						table.set_layout_spec(
-							layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major));
+							layout::directional_layout_specifier::fixed(layout::direction::vertical));
 						table.template_cell.set_pad({16, 16});
-						table.set_expand_policy(layout::expand_policy::passive);
+						table.set_sizing(layout::sizing::assigned);
 						struct picker : cpd::precise_color_picker{
 							std::add_pointer_t<make_style_result::node_type> prov;
 							using precise_color_picker::precise_color_picker;
@@ -1438,11 +1437,11 @@ Edge Cases:
 						};
 						table.create_back([&](picker& p){
 							p.prov = &style_pal_prov.front();
-						}, layout::layout_policy::hori_major, 120.f);
+						}, layout::direction::vertical, 120.f);
 
 						table.create_back([&](picker& p){
 							p.prov = &style_pal_prov.back();
-						}, layout::layout_policy::hori_major, 120.f);
+						}, layout::direction::vertical, 120.f);
 					}
 				},
 				test_entry{
@@ -1450,16 +1449,16 @@ Edge Cases:
 						auto vphld = stack.emplace_back<vp>();
 						vphld.cell().region_scale = {.0f, .0f, 1.f, 1.f};
 						auto hdl = stack.emplace_back<cpd::named_slider>(
-							layout::layout_policy::hori_major, "Speed", 50.f);
+							layout::direction::vertical, "Speed", 50.f);
 						hdl->get_slider().set_smooth_drag(true);
 						hdl->get_slider().set_progress(math::map(1.f, 0.f, 3.f, 0.f, 1.f));
-						hdl->set_expand_policy(layout::expand_policy::passive);
+						hdl->set_sizing(layout::sizing::assigned);
 						hdl->set_max_extent({std::numeric_limits<float>::infinity(), 140});
 						hdl->set_style(style::family_variant::solid);
 
 						hdl.cell().region_scale = {.0f, .0f, .5f, .5f};
 						hdl.cell().region_align = align::pos::bottom_left;
-						hdl.cell().unsaturate_cell_elem_align = align::pos::bottom_left;
+						hdl.cell().content_align = align::pos::bottom_left;
 
 						auto& trans = hdl->add_relay_func([](float val){
 							return math::lerp(0.0f, 3.f, val);
@@ -1486,12 +1485,12 @@ Edge Cases:
 	});
 	mroot.set_style();
 
-	const auto menu_hdl = mroot.emplace_back<menu>(layout::layout_policy::vert_major, [](head_body_no_invariant& m){
-		m.set_expand_policy(layout::expand_policy::passive);
+	const auto menu_hdl = mroot.emplace_back<menu>(layout::direction::horizontal, [](head_body_no_invariant& m){
+		m.set_sizing(layout::sizing::assigned);
 		m.set_style();
 
 		m.create_head([](direct_label& l){
-			l.set_expand_policy(layout::expand_policy::passive);
+			l.set_sizing(layout::sizing::assigned);
 			l.set_fit_type(label_fit_type::scl);
 			l.set_style();
 			l.text_entire_align = align::pos::center;
@@ -1521,12 +1520,12 @@ Edge Cases:
 			l.set_style();
 		});
 	});
-	menu_hdl->set_expand_policy(layout::expand_policy::passive);
-	menu_hdl->set_head_size({layout::size_category::mastering, 100});
+	menu_hdl->set_sizing(layout::sizing::assigned);
+	menu_hdl->set_head_size(layout::fixed(100));
 	menu_hdl.cell().region_scale = {.0f, .0f, .8f, 1.f};
 	menu_hdl.cell().region_align = align::pos::left;
 
-	menu_hdl->get_head_template_cell().set_pending();
+	menu_hdl->get_head_template_cell().fit_content();
 	menu_hdl->get_head_template_cell().set_pad({4, 4});
 	menu_hdl->get_button_pane().set_scroll_mode(scroll_pane_mode::proportional);
 
@@ -1568,7 +1567,7 @@ Edge Cases:
 	auto fps_hdl = mroot.emplace_back<fps_counter_label>();
 	fps_hdl.cell().region_scale = {.0f, .0f, .14f, .06f};
 	fps_hdl.cell().region_align = align::pos::top_right;
-	fps_hdl.cell().unsaturate_cell_elem_align = align::pos::top_right;
+	fps_hdl.cell().content_align = align::pos::top_right;
 	fps_hdl.cell().margin = {.right = 12.f, .top = 12.f};
 
 	return result;

@@ -367,8 +367,8 @@ bool text_edit::resize_impl(const math::vec2 size){
 
 
 
-std::optional<math::vec2> text_edit::pre_acquire_size_impl(layout::optional_mastering_extent extent){
-	if(get_expand_policy() == layout::expand_policy::passive){
+std::optional<math::vec2> text_edit::pre_acquire_size_impl(layout::constraints extent){
+	if(get_sizing() == layout::sizing::assigned){
 		return std::nullopt;
 	}
 
@@ -400,7 +400,7 @@ std::optional<math::vec2> text_edit::pre_acquire_size_impl(layout::optional_mast
 	}
 
 	const auto ext = extent.potential_extent().inf_to0();
-	return util::select_prefer_extent(get_expand_policy() == layout::expand_policy::prefer, ext,
+	return util::select_prefer_extent(get_sizing() == layout::sizing::prefer, ext,
 	                                  get_prefer_content_extent());
 }
 

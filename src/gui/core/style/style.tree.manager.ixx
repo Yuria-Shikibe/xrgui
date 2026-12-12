@@ -26,352 +26,224 @@ concept style_tree_node_composition = requires {
 } && !std::is_void_v<typename node_trait<std::remove_cvref_t<T>>::target_type>
 	&& !is_target_known_node_ptr_v<T>;
 
-template <typename Target>
-[[nodiscard]] target_known_node_ptr<Target> wrap_tree_ptr(style_tree_type_erased_ptr ptr) noexcept {
-	return target_known_node_ptr<Target>{std::move(ptr)};
+template<class V> constexpr std::size_t variant_index(V v) noexcept {
+	if constexpr(std::is_enum_v<V>) return static_cast<std::size_t>(std::to_underlying(v));
+	else return static_cast<std::size_t>(v);
 }
 
-template <typename Target>
-[[nodiscard]] style_tree_type_erased_ptr unwrap_tree_ptr(target_known_node_ptr<Target> ptr) noexcept {
-	return std::move(ptr.ptr);
+// Only live bindings allocate a family revision. The token survives rehash,
+// replacement, erase and later registration of the same name.
+struct family_revision : referenced_object {
+	std::uint64_t version{};
+	bool unused() const noexcept { return ref_count() == 1; }
+};
+
+struct changes {
+	std::uint64_t version{};
+	std::unordered_map<type_identity_index, string_hash_map<referenced_ptr<family_revision>>> watched;
+
+	template<class T> referenced_ptr<family_revision> subscribe(std::string_view key) {
+		auto& families = watched[unstable_type_identity_of<T>()];
+		auto& signal = families[std::string{key}];
+		if(!signal) signal = new family_revision{};
+		return signal;
+	}
+	static void publish(auto& families, std::string_view key, std::uint64_t version) noexcept {
+		// A default replacement may affect every unresolved name.
+		if(!key.empty()) {
+			if(auto it = families.find(key); it != families.end()) it->second->version = version;
+			return;
+		}
+		for(auto it = families.begin(); it != families.end();) {
+			if(it->second->unused()) it = families.erase(it);
+			else (it++)->second->version = version;
+		}
+	}
+	template<class T> void notify(std::string_view key = {}) noexcept {
+		++version;
+		if(auto it = watched.find(unstable_type_identity_of<T>()); it != watched.end())
+			publish(it->second, key, version);
+	}
+	void notify_all() noexcept {
+		++version;
+		for(auto& [type, families] : watched) publish(families, {}, version);
+	}
+};
+
+struct collection_base {
+	virtual ~collection_base() = default;
+};
+
 }
 
-template <typename T>
-using named_style_map_allocator = mr::unvs_allocator<std::pair<const std::string, T>>;
-
-}
-
-export
-struct style_tree_family {
-private:
-	std::vector<style_tree_type_erased_ptr> styles;
-
+export template<class Target> class style_family {
+	using handle = style_handle<Target>;
+	std::vector<handle> variants;
 public:
-	[[nodiscard]] style_tree_family() = default;
+	style_family() = default;
+	explicit style_family(handle value) { set(0, std::move(value)); }
 
-	explicit style_tree_family(style_tree_type_erased_ptr&& default_val) {
-		if(!default_val) {
-			throw std::invalid_argument{"style tree family index [0] cannot be null"};
-		}
-		styles.push_back(std::move(default_val));
+	[[nodiscard]] handle find(std::size_t index) const noexcept {
+		return index < variants.size() ? variants[index] : handle{};
 	}
-
-	[[nodiscard]] style_tree_type_erased_ptr get(std::size_t index) const noexcept {
-		if(index < styles.size() && styles[index]) {
-			return styles[index];
-		}
-		return styles.empty() ? style_tree_type_erased_ptr{} : styles[0];
+	[[nodiscard]] handle get(std::size_t index) const noexcept {
+		if(auto h = find(index)) return h;
+		return find(0);
 	}
-
-	[[nodiscard]] style_tree_type_erased_ptr get(family_variant variant) const noexcept {
-		return get(std::to_underlying(variant));
+	template<class V> void set(V variant, handle value) {
+		const auto index = detail::variant_index(variant);
+		if(index == 0 && !value) throw std::invalid_argument{"A style family needs a default"};
+		if(index >= variants.max_size()) throw std::out_of_range{"Invalid style variant"};
+		if(index >= variants.size()) variants.resize(index + 1);
+		variants[index] = std::move(value);
 	}
-
-	void set(std::size_t index, style_tree_type_erased_ptr new_style) {
-		if(index == 0 && !new_style) {
-			throw std::invalid_argument{"style tree family index [0] cannot be null"};
-		}
-		if(index >= styles.size()) {
-			styles.resize(index + 1);
-		}
-		styles[index] = std::move(new_style);
-	}
-
-	void set(family_variant variant, style_tree_type_erased_ptr new_style) {
-		set(std::to_underlying(variant), std::move(new_style));
-	}
-
-	template <typename E, typename Ty>
-		requires (std::is_enum_v<E> && std::convertible_to<std::underlying_type_t<E>, std::size_t>)
-	void set(E variant, target_known_node_ptr<Ty>&& new_style) {
-		this->set(std::to_underlying(variant), detail::unwrap_tree_ptr(std::move(new_style)));
-	}
-
-	[[nodiscard]] bool empty() const noexcept {
-		return styles.empty();
-	}
-
-	[[nodiscard]] std::size_t size() const noexcept {
-		return styles.size();
-	}
+	[[nodiscard]] bool empty() const noexcept { return variants.empty(); }
+	[[nodiscard]] std::size_t size() const noexcept { return variants.size(); }
 };
 
-export template <detail::style_tree_node_composition Node>
-[[nodiscard]] style_tree_family make_style_tree_family(Node&& default_style) {
-	auto ptr = style::make_tree_node_ptr(std::forward<Node>(default_style));
-	return style_tree_family{detail::unwrap_tree_ptr(std::move(ptr))};
-}
-
-export template <typename Target>
-[[nodiscard]] style_tree_family make_style_tree_family(target_known_node_ptr<Target> default_style) {
-	return style_tree_family{detail::unwrap_tree_ptr(std::move(default_style))};
-}
-
-using style_tree_map_allocator = detail::named_style_map_allocator<style_tree_family>;
-
-export struct style_tree_collection {
-	string_hash_map<style_tree_family, style_tree_map_allocator> map;
-	style_tree_family default_family;
-
-	explicit style_tree_collection(style_tree_family default_val, const style_tree_map_allocator& alloc = {})
-		: map(alloc),
-		  default_family(std::move(default_val)) {
-	}
-
-	void set_default(style_tree_type_erased_ptr new_default) {
-		if(!new_default) {
-			throw std::invalid_argument{"new default style tree (index [0]) cannot be null"};
-		}
-		default_family.set(0, std::move(new_default));
-	}
-
-	void set_default_family(style_tree_family new_family) {
-		default_family = std::move(new_family);
-	}
-
-	[[nodiscard]] const style_tree_family& get_default() const noexcept {
-		return default_family;
-	}
-
-	[[nodiscard]] style_tree_family& get_default() noexcept {
-		return default_family;
-	}
-
-	[[nodiscard]] style_tree_type_erased_ptr resolve(std::string_view key, std::size_t index = 0) const noexcept {
-		if(auto itr = map.find(key); itr != map.end()) {
-			return itr->second.get(index);
-		}
-		return default_family.get(index);
-	}
-
-	[[nodiscard]] style_tree_type_erased_ptr resolve(std::string_view key, family_variant variant) const noexcept {
-		return resolve(key, std::to_underlying(variant));
-	}
+template<class T> struct collection final : detail::collection_base {
+	style_family<T> defaults;
+	string_hash_map<style_family<T>> named;
+	explicit collection(style_handle<T> h) : defaults(std::move(h)) {}
 };
 
-export template <typename Target>
-struct style_tree_slice {
-private:
-	style_tree_collection* collection;
+export using style_revision = referenced_ptr<detail::family_revision>;
+export struct style_tree_manager;
+export template<class T> class style_tree_slice {
+	friend struct style_tree_manager;
+	using handle = style_handle<T>;
+	collection<T>* data;
+	detail::changes* revision;
 
-	template <typename KeyType>
-	struct slice_proxy {
-		style_tree_collection* m_collection;
-		KeyType m_key;
+	style_tree_slice(collection<T>& c, detail::changes& version) : data(&c), revision(&version) {}
 
-		struct variant_proxy {
-			const slice_proxy* parent;
-			std::size_t index;
-
-			[[nodiscard]] operator target_known_node_ptr<Target>() const {
-				if(auto itr = parent->m_collection->map.find(parent->m_key); itr != parent->m_collection->map.end()) {
-					return detail::wrap_tree_ptr<Target>(itr->second.get(index));
-				}
-				return {};
-			}
-
-			variant_proxy& operator=(target_known_node_ptr<Target> value) {
-				if(auto itr = parent->m_collection->map.find(parent->m_key); itr != parent->m_collection->map.end()) {
-					itr->second.set(index, detail::unwrap_tree_ptr(std::move(value)));
-				} else {
-					if(index == 0) {
-						parent->m_collection->map.insert_or_assign(parent->m_key,
-						                                        style_tree_family{detail::unwrap_tree_ptr(std::move(value))});
-					} else {
-						throw std::invalid_argument{
-							"must assign to index [0] before assigning to other indices for a new style tree key"};
-					}
-				}
-				return *this;
-			}
-
-			template <detail::style_tree_node_composition Node>
-				requires std::derived_from<typename node_trait<std::remove_cvref_t<Node>>::target_type, Target>
-			variant_proxy& operator=(Node&& value) {
-				return (*this) = style::make_tree_node_ptr(std::forward<Node>(value));
-			}
-		};
-
-		[[nodiscard]] operator target_known_node_ptr<Target>() const {
-			return variant_proxy{this, 0};
+	// The key and index are owned by each proxy. In particular, no pointer
+	// to the temporary returned by the preceding operator[] is retained.
+	struct proxy {
+		collection<T>* data;
+		detail::changes* revision;
+		std::string key;
+		std::size_t index{};
+		template<class V> proxy operator[](V v) const { return {data, revision, key, detail::variant_index(v)}; }
+		operator handle() const {
+			auto it = data->named.find(key);
+			return it == data->named.end() ? handle{} : it->second.get(index);
 		}
-
-		slice_proxy& operator=(target_known_node_ptr<Target> value) {
-			variant_proxy{this, 0} = std::move(value);
-			return *this;
+		void operator=(handle h) {
+			auto it = data->named.find(key);
+			if(it != data->named.end()) it->second.set(index, std::move(h));
+			else if(index == 0) data->named.emplace(key, style_family<T>{std::move(h)});
+			else throw std::invalid_argument{"Set the default variant first"};
+			revision->notify<T>(key);
 		}
-
-		template <detail::style_tree_node_composition Node>
-			requires std::derived_from<typename node_trait<std::remove_cvref_t<Node>>::target_type, Target>
-		slice_proxy& operator=(Node&& value) {
-			variant_proxy{this, 0} = std::forward<Node>(value);
-			return *this;
-		}
-
-		slice_proxy& operator=(style_tree_family family) {
-			m_collection->map.insert_or_assign(m_key, std::move(family));
-			return *this;
-		}
-
-		[[nodiscard]] variant_proxy operator[](std::size_t index) const {
-			return {this, index};
-		}
-
-		[[nodiscard]] variant_proxy operator[](family_variant variant) const {
-			return {this, std::to_underlying(variant)};
+		void operator=(const proxy& other) { *this = static_cast<handle>(other); }
+		template<detail::style_tree_node_composition N> requires std::same_as<node_target_t<N>, T>
+		void operator=(N&& n) { *this = make_style(std::forward<N>(n)); }
+		void operator=(style_family<T> family) {
+			if(index || !family.find(0)) throw std::invalid_argument{"Missing default style"};
+			data->named.insert_or_assign(key, std::move(family));
+			revision->notify<T>(key);
 		}
 	};
-
 public:
-	[[nodiscard]] explicit(false) style_tree_slice(style_tree_collection& coll)
-		: collection(&coll) {
+	[[nodiscard]] proxy operator[](std::string_view key) const { return {data, revision, std::string{key}}; }
+	template<class V = std::size_t> [[nodiscard]] handle default_style(V v = {}) const noexcept {
+		return data->defaults.get(detail::variant_index(v));
 	}
-
-	[[nodiscard]] target_known_node_ptr<Target> default_style(std::size_t index = 0) const noexcept {
-		return detail::wrap_tree_ptr<Target>(collection->get_default().get(index));
+	template<class V = std::size_t> [[nodiscard]] handle find(std::string_view key, V v = {}) const noexcept {
+		if(key.empty()) return data->defaults.find(detail::variant_index(v));
+		auto it = data->named.find(key);
+		return it == data->named.end() ? handle{} : it->second.find(detail::variant_index(v));
 	}
-
-	[[nodiscard]] target_known_node_ptr<Target> default_style(family_variant variant) const noexcept {
-		return default_style(std::to_underlying(variant));
-	}
-
-	[[nodiscard]] target_known_node_ptr<Target> get_or_default(std::string_view key, std::size_t index = 0) const noexcept {
-		return detail::wrap_tree_ptr<Target>(collection->resolve(key, index));
-	}
-
-	[[nodiscard]] target_known_node_ptr<Target> get_or_default(std::string_view key, family_variant variant) const noexcept {
-		return get_or_default(key, std::to_underlying(variant));
-	}
-
-	void set_default(target_known_node_ptr<Target> new_default) const {
-		collection->set_default(detail::unwrap_tree_ptr(std::move(new_default)));
-	}
-
-	template <detail::style_tree_node_composition Node>
-		requires std::derived_from<typename node_trait<std::remove_cvref_t<Node>>::target_type, Target>
-	void set_default(Node&& new_default) const {
-		this->set_default(style::make_tree_node_ptr(std::forward<Node>(new_default)));
-	}
-
-	[[nodiscard]] target_known_node_ptr<Target> at(std::string_view key, std::size_t index = 0) const {
-		if(auto itr = collection->map.find(key); itr != collection->map.end()) {
-			return detail::wrap_tree_ptr<Target>(itr->second.get(index));
+	template<class V = std::size_t> [[nodiscard]] handle get_or_default(std::string_view key, V v = {}) const noexcept {
+		if(!key.empty()) {
+			auto it = data->named.find(key);
+			if(it != data->named.end()) if(auto h = it->second.get(detail::variant_index(v))) return h;
 		}
-		throw std::out_of_range{"style tree key not found"};
+		return default_style(v);
 	}
-
-	[[nodiscard]] target_known_node_ptr<Target> at(std::string_view key, family_variant variant) const {
-		return at(key, std::to_underlying(variant));
+	template<class V = std::size_t> [[nodiscard]] handle at(std::string_view key, V v = {}) const {
+		return data->named.at(std::string{key}).get(detail::variant_index(v));
 	}
-
-	template <typename Key>
-	[[nodiscard]] slice_proxy<std::decay_t<Key>> operator[](Key&& key) const {
-		return {collection, std::forward<Key>(key)};
+	template<class V> void set_default(V v, handle value) const {
+		data->defaults.set(v, std::move(value));
+		revision->notify<T>();
 	}
-
-	template <typename Key>
-	auto insert_or_assign(Key&& key, target_known_node_ptr<Target> style) const {
-		return collection->map.insert_or_assign(std::forward<Key>(key),
-		                                       style_tree_family{detail::unwrap_tree_ptr(std::move(style))});
+	void set_default(handle value) const { set_default(0, std::move(value)); }
+	template<detail::style_tree_node_composition N> requires std::same_as<node_target_t<N>, T>
+	void set_default(N&& n) const { set_default(make_style(std::forward<N>(n))); }
+	template<class N> void insert_or_assign(std::string_view key, N&& n) const {
+		(*this)[key] = std::forward<N>(n);
 	}
-
-	template <typename Key>
-	auto insert_or_assign(Key&& key, style_tree_family family) const {
-		return collection->map.insert_or_assign(std::forward<Key>(key), std::move(family));
+	[[nodiscard]] bool contains(std::string_view key) const noexcept { return data->named.contains(key); }
+	bool erase(std::string_view key) const {
+		if(!data->named.erase(key)) return false;
+		revision->notify<T>(key);
+		return true;
 	}
-
-	template <typename Key, detail::style_tree_node_composition Node>
-		requires std::derived_from<typename node_trait<std::remove_cvref_t<Node>>::target_type, Target>
-	auto insert_or_assign(Key&& key, Node&& style) const {
-		return this->insert_or_assign(std::forward<Key>(key), style::make_tree_node_ptr(std::forward<Node>(style)));
-	}
-
-	[[nodiscard]] bool contains(std::string_view key) const noexcept {
-		return collection->map.contains(key);
-	}
-
-	bool erase(std::string_view key) const noexcept {
-		return collection->map.erase(key) > 0;
-	}
-
-	[[nodiscard]] bool empty() const noexcept {
-		return collection->map.empty();
-	}
-
-	[[nodiscard]] std::size_t size() const noexcept {
-		return collection->map.size();
-	}
+	[[nodiscard]] bool empty() const noexcept { return data->named.empty(); }
+	[[nodiscard]] std::size_t size() const noexcept { return data->named.size(); }
 };
 
-using style_tree_manager_map_allocator = mr::unvs_allocator<std::pair<const type_identity_index, style_tree_collection>>;
+export template<class T> using style_slice = style_tree_slice<T>;
+export template<class T> auto make_style_tree_family(style_handle<T> h) { return style_family<T>{std::move(h)}; }
+export template<detail::style_tree_node_composition N>
+auto make_style_tree_family(N&& n) { return make_style_tree_family(make_style(std::forward<N>(n))); }
+
+using style_tree_manager_map_allocator = mr::unvs_allocator<std::pair<const type_identity_index, std::unique_ptr<detail::collection_base>>>;
 
 export struct style_tree_manager {
 private:
-	std::unordered_map<type_identity_index, style_tree_collection, std::hash<type_identity_index>, std::equal_to<>,
-	                   style_tree_manager_map_allocator> style_map;
+	std::unordered_map<type_identity_index, std::unique_ptr<detail::collection_base>, std::hash<type_identity_index>,
+	                   std::equal_to<>, style_tree_manager_map_allocator> collections;
+	detail::changes changes_;
 
 public:
-	[[nodiscard]] explicit style_tree_manager(const style_tree_manager_map_allocator& alloc = {})
-		: style_map(alloc) {
-	}
+	explicit style_tree_manager(const style_tree_manager_map_allocator& alloc = {}) : collections(alloc) {}
+	void reserve(std::size_t count) { collections.reserve(count); }
+	[[nodiscard]] std::uint64_t revision() const noexcept { return changes_.version; }
+	template<class T> [[nodiscard]] auto watch(std::string_view key) { return changes_.subscribe<T>(key); }
 
-	void reserve(std::size_t size) {
-		style_map.reserve(size);
+	template<class T> style_slice<T> register_style(style_handle<T> h) {
+		if(!h) throw std::invalid_argument{"Missing default style"};
+		auto& slot = collections[unstable_type_identity_of<T>()];
+		if(!slot) slot = std::make_unique<collection<T>>(std::move(h));
+		else *static_cast<collection<T>*>(slot.get()) = collection<T>{std::move(h)};
+		changes_.notify<T>();
+		return {*static_cast<collection<T>*>(slot.get()), changes_};
 	}
-
-	template <typename Target>
-	auto register_style(target_known_node_ptr<Target> default_style) {
-		if(!default_style.ptr) {
-			throw std::invalid_argument{"default style tree cannot be null"};
-		}
-
-		style_tree_map_allocator coll_alloc{style_map.get_allocator()};
-		return style_map.insert_or_assign(mo_yanxi::unstable_type_identity_of<Target>(),
-		                                 style_tree_collection{style_tree_family{detail::unwrap_tree_ptr(std::move(default_style))},
-		                                                       coll_alloc});
+	template<detail::style_tree_node_composition N> auto register_style(N&& n) {
+		return register_style(make_style(std::forward<N>(n)));
 	}
-
-	template <detail::style_tree_node_composition Node>
-	auto register_style(Node&& default_style) {
-		using target_type = typename node_trait<std::remove_cvref_t<Node>>::target_type;
-		return register_style<target_type>(make_tree_node_ptr(std::forward<Node>(default_style)));
+	template<class T> [[nodiscard]] std::optional<style_slice<T>> get_slice() noexcept {
+		auto it = collections.find(unstable_type_identity_of<T>());
+		if(it == collections.end() || !it->second) return {};
+		return style_slice<T>{*static_cast<collection<T>*>(it->second.get()), changes_};
 	}
-
-	template <typename Target>
-	[[nodiscard]] std::optional<style_tree_slice<Target>> get_slice() noexcept {
-		if(auto itr = style_map.find(mo_yanxi::unstable_type_identity_of<Target>()); itr != style_map.end()) {
-			return style_tree_slice<Target>{itr->second};
-		}
-		return std::nullopt;
+	template<class T, class V = std::size_t> [[nodiscard]] style_handle<T> find(std::string_view key, V v = {}) noexcept {
+		auto slice = get_slice<T>();
+		return slice ? slice->find(key, v) : style_handle<T>{};
 	}
-
-	template <typename Target>
-	[[nodiscard]] target_known_node_ptr<Target> get_default(std::size_t index = 0) noexcept {
-		return detail::wrap_tree_ptr<Target>(style_map.at(mo_yanxi::unstable_type_identity_of<Target>()).get_default().get(index));
+	template<class T, class V = std::size_t> [[nodiscard]] style_handle<T> resolve(std::string_view key, V v = {}) noexcept {
+		auto slice = get_slice<T>();
+		return slice ? slice->get_or_default(key, v) : style_handle<T>{};
 	}
-
-	template <typename Target>
-	[[nodiscard]] target_known_node_ptr<Target> get_default(family_variant variant) noexcept {
-		return get_default<Target>(std::to_underlying(variant));
+	template<class T, class V = std::size_t> [[nodiscard]] style_handle<T> require(std::string_view key, V v = {}) {
+		if(auto h = find<T>(key, v)) return h;
+		throw std::out_of_range{std::format("Missing style {} / '{}' [{}]", typeid(T).name(), key, detail::variant_index(v))};
 	}
-
-	template <typename Target>
-	[[nodiscard]] bool contains() const noexcept {
-		return style_map.contains(mo_yanxi::unstable_type_identity_of<Target>());
+	template<class T, class V = std::size_t> [[nodiscard]] style_handle<T> get_default(V v = {}) noexcept {
+		return resolve<T>({}, v);
 	}
-
-	template <typename Target>
-	bool erase() noexcept {
-		return style_map.erase(mo_yanxi::unstable_type_identity_of<Target>()) > 0;
+	template<class T> [[nodiscard]] bool contains() const noexcept { return collections.contains(unstable_type_identity_of<T>()); }
+	template<class T> bool erase() noexcept {
+		if(!collections.erase(unstable_type_identity_of<T>())) return false;
+		changes_.notify<T>();
+		return true;
 	}
-
-	void clear() noexcept {
-		style_map.clear();
-	}
-
-	[[nodiscard]] bool empty() const noexcept {
-		return style_map.empty();
-	}
+	void clear() noexcept { collections.clear(); changes_.notify_all(); }
+	[[nodiscard]] bool empty() const noexcept { return collections.empty(); }
+	[[nodiscard]] std::size_t size() const noexcept { return collections.size(); }
 };
 
 }

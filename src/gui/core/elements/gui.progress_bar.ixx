@@ -232,11 +232,17 @@ public:
 		return content_style_;
 	}
 
-	inline void set_style(style::target_known_node_ptr<progress_bar> style){
-		if(util::try_modify(this->content_style_, std::move(style))){
-			get_scene().notify_display_state_changed(get_channel());
-		}
+	inline void set_style(style::target_known_node_ptr<progress_bar> next) {
+		set_content_<&progress_bar::content_style_>(*this, std::move(next));
 	}
+
+	void bind_content_style(std::string_view family, std::size_t index = 0) {
+		bind_content_<&progress_bar::content_style_>(*this, family, index);
+	}
+	void bind_content_style(std::string_view family, style::family_variant v) {
+		bind_content_style(family, std::to_underlying(v));
+	}
+	void unbind_content_style() { unbind_content_(); }
 
 	inline void set_progress_target(bar_progress::value_type value){
 		if(progress.set_target(value)){

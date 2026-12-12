@@ -39,7 +39,7 @@ enum class overlay_external_press_result : std::uint8_t{
 
 export
 struct overlay_layout{
-	layout::stated_extent extent{};
+	layout::extent_spec extent{layout::relative(1), layout::relative(1)};
 	align::pos align{align::pos::center};
 	overlay_external_press_policy external_press_policy{overlay_external_press_policy::ignore};
 

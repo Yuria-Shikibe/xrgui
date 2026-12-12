@@ -113,6 +113,9 @@ void scene::collect_retired_elements() noexcept{
 }
 
 void scene::drop_(const elem* target) noexcept{
+	style_bindings_.erase(const_cast<elem*>(target));
+	content_bindings_.erase(const_cast<elem*>(target));
+	dynamic_style_metrics_.erase(const_cast<elem*>(target));
 	drop_elem_nodes(target);
 	input_handler_.drop_elem(target);
 
@@ -285,6 +288,15 @@ events::dispatch_result scene::on_esc(){
 void scene::layout(){
 	assert(is_on_scene_thread(*this));
 	std::size_t count{};
+
+	// Snapshots never visit the registry. Coalesce changes before measurement.
+	const auto revision = resources().style_tree_manager.revision();
+	if(style_revision_ != revision) {
+		for(auto& [owner, binding] : style_bindings_) binding.update(*owner);
+		for(auto& [owner, binding] : content_bindings_) binding.update(*owner);
+		style_revision_ = revision;
+	}
+	for(auto* owner : dynamic_style_metrics_) owner->refresh_style_metrics_();
 
 	independent_layouts_.swap();
 	auto& rt = root();

@@ -13,7 +13,7 @@ void tooltip_instance::update_layout(const tooltip_manager& manager, math::vec2 
 
 	//TODO bound element to the scene region?
 	element->restriction_extent = policy.extent;
-	if(policy.extent.fully_mastering()){
+	if(policy.extent.tight()){
 		element->set_prefer_extent(policy.extent.potential_extent());
 	}
 

@@ -60,7 +60,7 @@ void collapser::record_draw_layer(draw_recorder& call_stack_builder) const{
 				};
 		});
 
-	items[0]->record_draw_layer(call_stack_builder);
+	items[0]->record_subtree(call_stack_builder);
 
 	{
 		call_stack_builder.push_call_enter(
@@ -106,7 +106,7 @@ void collapser::record_draw_layer(draw_recorder& call_stack_builder) const{
 					.opacity_scl = opacity_scl
 				};
 			});
-		items[1]->record_draw_layer(call_stack_builder);
+		items[1]->record_subtree(call_stack_builder);
 
 		call_stack_builder.push_call_leave(*this, [](const collapser& s, const draw_call_param& p){
 			const auto st = s.animator_.get_state();
@@ -121,10 +121,10 @@ void collapser::record_draw_layer(draw_recorder& call_stack_builder) const{
 	call_stack_builder.push_call_leave();
 }
 
-std::optional<math::vec2> collapser::pre_acquire_size_impl(layout::optional_mastering_extent extent){
+std::optional<math::vec2> collapser::pre_acquire_size_impl(layout::constraints extent){
 	auto pendings = extent.get_pending();
-	auto [pd_major, pd_minor] = layout::get_vec_ptr<bool>(get_layout_policy());
-	auto [major, minor] = layout::get_vec_ptr(get_layout_policy());
+	auto [pd_major, pd_minor] = layout::get_vec_ptr<bool>(get_direction());
+	auto [major, minor] = layout::get_vec_ptr(get_direction());
 
 	auto potential = extent.potential_extent();
 
@@ -133,16 +133,9 @@ std::optional<math::vec2> collapser::pre_acquire_size_impl(layout::optional_mast
 		potential.*major = head_sz.*major;
 	}
 
-	if(item_size[0].type == layout::size_category::passive || item_size[1].type == layout::size_category::passive){
-		return std::nullopt;
-	}
-
-	auto layout_rst = get_layout_minor_dim_config(potential.*major);
-	const auto prog = get_interped_progress();
-	layout_rst.size[1] *= prog;
-	potential.*minor = std::min(std::ranges::fold_left(layout_rst.size, pad_ * prog, std::plus<>{}), potential.*minor);
-
-	return potential;
+	const auto pair = measure_pair(potential.*major);
+	potential.*minor = std::lerp(pair.size[0],pair.total,get_interped_progress());
+	return extent.clamp(potential);
 }
 
 
@@ -155,7 +148,7 @@ float collapser::get_interped_progress() const noexcept{
 }
 
 rect collapser::get_expand_region() const noexcept{
-	const auto [_, minor] = layout::get_vec_ptr(get_layout_policy());
+	const auto [_, minor] = layout::get_vec_ptr(get_direction());
 	const auto prog = get_interped_progress();
 	auto content_src = content_src_pos_abs();
 
@@ -166,7 +159,7 @@ rect collapser::get_expand_region() const noexcept{
 		return rect{tags::from_extent, content_src, content_ext};
 	}else{
 		auto content_ext = content_extent();
-		const auto off = head().extent().*minor + pad_ * prog;
+		const auto off = head().extent().*minor + pad_ * get_scaling().*minor * prog;
 		content_src.*minor += off;
 		content_ext.*minor = math::fdim(content_ext.*minor, off);
 

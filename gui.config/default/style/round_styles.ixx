@@ -26,6 +26,7 @@ import mo_yanxi.gui.style.tree.bounds;
 namespace mo_yanxi::gui::style::spec{
 export
 struct static_metrics{
+	using fixed_metrics = void;
 	gui::border_t value;
 
 	style_tree_metrics operator()(const typed_style_tree_metrics_query_param<elem>& val) const noexcept{
@@ -240,112 +241,51 @@ export
 	return make_tree_node_ptr(tree_leaf{draw_thin_slider{std::move(entry)}});
 }
 
-export
-struct create_entry{
-	primitives::nine_patch_draw_entry edge;
-	primitives::nine_patch_draw_entry base;
-	primitives::nine_patch_draw_entry back;
+export template<class Entry>
+struct basic_create_entry{
+	Entry edge;
+	Entry base;
+	Entry back;
 	gui::border_t border{gui::default_border};
 
 	[[nodiscard]] auto make_edge_only() const {
-		return tree_tuple_fork{
-				tree_direct{
-					layer_router{
-						style_config{0b01},
-						tree_leaf{primitives::draw_nine_patch_hollow{edge}}
-					}
-				},
-				tree_metrics_leaf{static_metrics{border}}
-			};
+		return style::sequence(layer<1>(primitives::patch<true>(edge)), metrics(border));
 	}
 
 	[[nodiscard]] auto make_back_only() const {
-		return tree_tuple_fork{
-				tree_direct{
-					layer_router{
-						style_config{0b10},
-						tree_leaf{primitives::draw_nine_patch{back}}
-					}
-				},
-				tree_metrics_leaf{static_metrics{auto{border}.scl(.3f)}}
-			};
+		return style::sequence(layer<2>(primitives::patch(back)), metrics(auto{border}.scl(.3f)));
 	}
 
 	[[nodiscard]] auto make_base_only() const {
-		return tree_tuple_fork{
-			tree_direct{
-				layer_router{
-					style_config{0b01},
-					tree_leaf{primitives::draw_nine_patch{base}}
-				}
-			},
-			tree_metrics_leaf{static_metrics{border}}
-		};
+		return style::sequence(layer<1>(primitives::patch(base)), metrics(border));
 	}
 
 	[[nodiscard]] auto make_general() const {
-		return tree_direct{
-			tree_tuple_fork{
-				layer_router{
-					style_config{0b01},
-					tree_leaf{primitives::draw_nine_patch_hollow{edge}},
-				},
-				layer_router{
-					style_config{0b10},
-					tree_leaf{primitives::draw_nine_patch{back}}
-				},
-				tree_metrics_leaf{static_metrics{border}}
-			}
-		};
+		return style::sequence(
+			layer<1>(primitives::patch<true>(edge)),
+			layer<2>(primitives::patch(back)),
+			metrics(border));
 	}
 
 	[[nodiscard]] auto make_general_with_base() const {
-		return tree_direct{
-			tree_tuple_fork{
-				layer_router{
-					style_config{0b01},
-					tree_tuple_fork{
-						tree_leaf{primitives::draw_nine_patch{base}},
-						tree_leaf{primitives::draw_nine_patch_hollow{edge}}
-					}
-				},
-				layer_router{
-					style_config{0b10},
-					tree_leaf{primitives::draw_nine_patch{back}}
-				},
-				tree_metrics_leaf{static_metrics{border}}
-			}
-		};
+		return style::sequence(
+			layer<1>(style::sequence(primitives::patch(base),
+			                         primitives::patch<true>(edge))),
+			layer<2>(primitives::patch(back)),
+			metrics(border));
 	}
 
 	[[nodiscard]] auto make_general_with_side_bar(
-		bounds::side_dir side,
-		float bar_width,
-		const primitives::nine_patch_draw_entry& bar_patch) const
-	{
-		return tree_direct{
-			tree_tuple_fork{
-				layer_router{
-					style_config{0b01},
-					tree_tuple_fork{
-						tree_leaf{primitives::draw_nine_patch_hollow{edge}},
-						tree_scope{
-							bounds::bounds_side_strip{side, bar_width},
-							nullptr,
-							tree_leaf{primitives::draw_nine_patch{bar_patch}}
-						}
-					}
-				},
-				layer_router{
-					style_config{0b10},
-					tree_leaf{primitives::draw_nine_patch{back}}
-				},
-				tree_metrics_leaf{static_metrics{border}}
-			}
-		};
+		bounds::side_dir side, float bar_width, const primitives::nine_patch_draw_entry& bar_patch) const {
+		return style::sequence(
+			layer<1>(style::sequence(primitives::patch<true>(edge),
+				scope(bounds::bounds_side_strip{side, bar_width}, draw(primitives::draw_nine_patch{bar_patch})))),
+			layer<2>(primitives::patch(back)),
+			metrics(border));
 	}
 };
 
-
-
+export using create_entry = basic_create_entry<primitives::nine_patch_draw_entry>;
+export using fixed_entry = basic_create_entry<primitives::fixed_patch_entry>;
+export using palette_entry = basic_create_entry<primitives::patch_entry<image_nine_region, reactive<palette>>>;
 }

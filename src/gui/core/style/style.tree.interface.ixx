@@ -62,7 +62,7 @@ struct typed_draw_param {
 	explicit(false) operator typed_draw_param<B>() const noexcept {
 		return typed_draw_param<B>{
 			.param = draw_call_param{
-				.current_subject = static_cast<B*>(this->current_subject()),
+				.current_subject = static_cast<const B*>(this->current_subject()),
 				.draw_bound = param.draw_bound,
 				.opacity_scl = param.opacity_scl
 			},
@@ -294,13 +294,6 @@ concept style_tree_metrics_queryable = style_tree_member_metrics_queryable<T>
 	|| style_tree_dereferenceable<T>;
 
 inline namespace cpo {
-struct present_t {
-	template <typename T>
-	[[nodiscard]] FORCE_INLINE constexpr bool operator()(const T& value) const noexcept {
-		return behavior::present<gui_style_domain>(value);
-	}
-};
-
 struct get_scope_inset_t {
 	template <typename T>
 	[[nodiscard]] FORCE_INLINE style_tree_metrics operator()(const T& enter_fn) const noexcept {
@@ -308,76 +301,13 @@ struct get_scope_inset_t {
 	}
 };
 
-struct query_metrics_t {
-	template <typename T>
-	[[nodiscard]] FORCE_INLINE style_tree_metrics operator()(
-		const T& node,
-		const typed_style_tree_metrics_query_param<node_target_t<T>>& p = {}) const noexcept {
-		if(!behavior::present<gui_style_domain>(node)) {
-			return {};
-		}
-
-		if constexpr(behavior::tree_member_queryable<gui_style_domain, T>) {
-			return node.query(p);
-		} else if constexpr(requires(const T& value) { value.query_metrics(p); }) {
-			return node.query_metrics(p);
-		} else if constexpr(behavior::tree_arrow_queryable<gui_style_domain, T>) {
-			return node->query(p);
-		} else if constexpr(requires(const T& value) { value->query_metrics(p); }) {
-			return node->query_metrics(p);
-		} else if constexpr(style_tree_dereferenceable<T>) {
-			return this->operator()(*node, p);
-		} else {
-			return {};
-		}
-	}
-};
-
-struct draw_record_t {
-	template <typename T>
-	FORCE_INLINE void operator()(const T& node, draw_recorder& ctx) const {
-		if(!behavior::present<gui_style_domain>(node)) {
-			return;
-		}
-
-		if constexpr(behavior::tree_member_recordable<gui_style_domain, T>) {
-			node.record(ctx);
-		} else if constexpr(style_tree_member_record_drawable<T>) {
-			node.record_draw(ctx);
-		} else if constexpr(behavior::tree_arrow_recordable<gui_style_domain, T>) {
-			node->record(ctx);
-		} else if constexpr(requires(const T& value, draw_recorder& r) { value->record_draw(r); }) {
-			node->record_draw(ctx);
-		} else if constexpr(style_tree_dereferenceable<T>) {
-			this->operator()(*node, ctx);
-		} else {
-			static_assert(style_tree_recordable<T>, "Style tree node must be recordable.");
-		}
-	}
-};
-
-struct draw_direct_t {
-	template <typename Target, typename T>
-		requires style_tree_direct_drawable_typed<T, Target> && std::derived_from<Target, node_target_t<T>>
-	FORCE_INLINE void operator()(const T& node, const typed_draw_param<Target>& p) const {
-		if(!behavior::present<gui_style_domain>(node)) {
-			return;
-		}
-
-		if constexpr(behavior::tree_executable_typed<gui_style_domain, T, Target>) {
-			node.execute(p);
-		} else {
-			node.direct(p);
-		}
-	}
-};
 }
 
-export constexpr inline cpo::present_t present{};
+export constexpr inline auto present = behavior::present<gui_style_domain>;
 export constexpr inline cpo::get_scope_inset_t get_scope_inset{};
-export constexpr inline cpo::query_metrics_t query_metrics{};
-export constexpr inline cpo::draw_record_t draw_record{};
-export constexpr inline cpo::draw_direct_t draw_direct{};
+export constexpr inline auto query_metrics = behavior::query<gui_style_domain>;
+export constexpr inline auto draw_record = behavior::record<gui_style_domain>;
+export constexpr inline auto draw_direct = behavior::execute<gui_style_domain>;
 
 export
 using style_inplace_vtable = behavior::tree_inplace_vtable<gui_style_domain>;
@@ -391,18 +321,64 @@ using style_tree_refable_node_base = behavior::tree_refable_node_base<gui_style_
 export
 using style_tree_type_erased_ptr = behavior::tree_type_erased_ptr<gui_style_domain>;
 
+// Unknown extensions retain their own recording and query behaviour.
+export enum class style_invalidation : unsigned { none = 0, paint = 1, metrics = 2, structure = 4 };
+
+export template<class N>
+struct node_traits {
+	using target_type = node_target_t<N>;
+	static constexpr bool drawable = [] {
+		if constexpr(requires { N::drawable; }) return N::drawable;
+		else return style_tree_direct_drawable<N> || style_tree_recordable<N>;
+	}();
+	static constexpr bool queryable = [] {
+		if constexpr(requires { N::queryable; }) return N::queryable;
+		else return style_tree_metrics_queryable<N>;
+	}();
+	static constexpr bool requires_record = [] {
+		if constexpr(requires { N::requires_record; }) return N::requires_record;
+		else return style_tree_recordable<N>;
+	}();
+	static constexpr bool static_metrics = [] {
+		if constexpr(requires { N::static_metrics; }) return N::static_metrics;
+		else return !queryable;
+	}();
+	static constexpr unsigned layer_mask = [] {
+		if constexpr(requires { N::layer_mask; }) return unsigned(N::layer_mask);
+		else return drawable ? ((1u << fx::draw_pass_max_capacity) - 1u) : 0u;
+	}();
+	static constexpr auto dependencies = (drawable ? unsigned(style_invalidation::paint) : 0u)
+		| (static_metrics ? 0u : unsigned(style_invalidation::metrics))
+		| (requires_record ? unsigned(style_invalidation::structure) : 0u);
+};
+
+export template<class T>
+[[nodiscard]] auto make_tree_node_ptr(T&& value);
+
 export
 template <typename T>
-struct target_known_node_ptr : behavior::typed_node_ptr<gui_style_domain, T> {
+struct target_known_node_ptr : private behavior::typed_node_ptr<gui_style_domain, T> {
 	using base_type = behavior::typed_node_ptr<gui_style_domain, T>;
 	using target_type = T;
 
 	[[nodiscard]] target_known_node_ptr() = default;
 
-	[[nodiscard]] explicit(false) target_known_node_ptr(style_tree_type_erased_ptr value) noexcept
+	using base_type::operator bool;
+	using base_type::query;
+	using base_type::execute;
+	using base_type::record;
+	[[nodiscard]] bool has_dynamic_metrics() const noexcept {
+		return this->ptr && this->ptr->has_dynamic_query();
+	}
+	bool operator==(const target_known_node_ptr& rhs) const noexcept { return this->ptr == rhs.ptr; }
+
+private:
+	template<class U> friend auto make_tree_node_ptr(U&&);
+	explicit target_known_node_ptr(style_tree_type_erased_ptr value) noexcept
 		: base_type(std::move(value)) {
 	}
 
+public:
 	void direct(const typed_draw_param<T>& p) const {
 		this->execute(p);
 	}
@@ -413,7 +389,8 @@ struct target_known_node_ptr : behavior::typed_node_ptr<gui_style_domain, T> {
 	}
 
 	[[nodiscard]] target_known_node_ptr copy() const {
-		return target_known_node_ptr{{*this->ptr->clone_with_ownership()}};
+		if(!this->ptr) return {};
+		return target_known_node_ptr{style_tree_type_erased_ptr{this->ptr->clone_with_ownership()}};
 	}
 };
 
@@ -424,11 +401,19 @@ struct style_tree_node : behavior::tree_node<gui_style_domain, Derived> {
 	using base_type::base_type;
 };
 
+struct no_metrics_cache {};
 export
 template <typename Comp>
 struct bound_tree_node : style_tree_node<bound_tree_node<Comp>> {
-	Comp comp;
+	using traits = node_traits<Comp>;
 	using target_type = node_trait<Comp>::target_type;
+	static constexpr bool dynamic_query = traits::queryable && !traits::static_metrics;
+	static constexpr bool cache_metrics = traits::queryable && traits::static_metrics;
+	ADAPTED_NO_UNIQUE_ADDRESS Comp comp;
+	ADAPTED_NO_UNIQUE_ADDRESS std::conditional_t<cache_metrics, style_tree_metrics, no_metrics_cache> cached = [this] {
+		if constexpr(cache_metrics) return style::query_metrics(comp);
+		else return no_metrics_cache{};
+	}();
 
 	[[nodiscard]] bound_tree_node() = default;
 
@@ -440,11 +425,21 @@ struct bound_tree_node : style_tree_node<bound_tree_node<Comp>> {
 	}
 
 	void record(draw_recorder& ctx) const {
-		style::draw_record(comp, ctx);
+		if constexpr(traits::drawable && traits::layer_mask != 0) {
+			if constexpr(traits::requires_record) {
+				style::draw_record(comp, ctx);
+			} else {
+				ctx.push_call_noop(*this, [](const bound_tree_node& self, const draw_call_param& p,
+				                              const draw_immut_args& args) static {
+					self.execute({p, args});
+				});
+			}
+		}
 	}
 
 	void execute(const typed_draw_param<target_type>& p) const {
-		style::draw_direct(comp, p);
+		if constexpr(traits::drawable && traits::layer_mask != 0 && style_tree_direct_drawable<Comp>)
+			style::draw_direct(comp, p);
 	}
 
 	void direct(const typed_draw_param<target_type>& p) const {
@@ -453,7 +448,9 @@ struct bound_tree_node : style_tree_node<bound_tree_node<Comp>> {
 
 	[[nodiscard]] style_tree_metrics query(
 		const typed_style_tree_metrics_query_param<target_type>& p = {}) const noexcept {
-		return style::query_metrics(comp, p);
+		if constexpr(cache_metrics) return cached;
+		else if constexpr(dynamic_query) return style::query_metrics(comp, p);
+		else return {};
 	}
 
 	[[nodiscard]] style_tree_metrics query_metrics(

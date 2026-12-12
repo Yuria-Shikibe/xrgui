@@ -164,7 +164,7 @@ struct markdown_separator : elem {
 
 	using elem::elem;
 
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override{
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
 		extent.apply({0.f, std::max(stroke_width, 0.f)});
 		return extent.potential_extent();
 	}
@@ -318,7 +318,7 @@ struct markdown_bullet : elem {
 
 	using elem::elem;
 
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override{
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
 		return (extent.apply(math::vec2{marker_size, marker_size}), extent.potential_extent());
 	}
 
@@ -359,7 +359,7 @@ struct markdown_image : image_frame_single<drawable_image<>> {
 
 	using image_frame_single<drawable_image<>>::image_frame_single;
 
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override{
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
 		const auto preferred_optional = this->drawable_.get_preferred_extent();
 		if(!preferred_optional) return std::nullopt;
 
@@ -451,7 +451,7 @@ struct inline_renderer {
 direct_label& setup_label_base(direct_label& label, const markdown_config& config) {
 	label.set_style();
 	label.set_fit(false);
-	label.set_expand_policy(layout::expand_policy::resize_to_fit);
+	label.set_sizing(layout::sizing::intrinsic);
 	label.text_entire_align = align::pos::top_left;
 
 	typesetting::layout_config typeset = {};
@@ -480,7 +480,7 @@ create_handle<direct_label, sequence::cell_type> append_rich_label(
 		setup_label_base(label, config);
 		label.set_tokenized_text(typesetting::tokenized_text{std::move(text), typesetting::tokenize_tag::def});
 	});
-	hdl.cell().set_pending();
+	hdl.cell().fit_content();
 	hdl.cell().set_pad({config.block_pad, config.block_pad});
 	return hdl;
 }
@@ -508,7 +508,7 @@ create_handle<direct_label, sequence::cell_type> append_raw_label(
 		}
 		label.set_tokenized_text(typesetting::tokenized_text{std::move(text), tokenize_tag});
 	});
-	hdl.cell().set_pending();
+	hdl.cell().fit_content();
 	hdl.cell().set_pad({config.block_pad, config.block_pad});
 	return hdl;
 }
@@ -614,7 +614,7 @@ void append_markdown_image(sequence& parent, const md::image& node, const markdo
 			image.style.align = config.image->align;
 			image.set_drawable(drawable_image<>{region});
 		});
-		hdl.cell().set_pending();
+		hdl.cell().fit_content();
 		hdl.cell().set_pad({config.block_pad, config.block_pad});
 	} catch(const std::exception& e) {
 		std::u32string message = U"markdown image failed: ";
@@ -638,14 +638,14 @@ void wait_markdown_images_if_requested(sequence& parent, const markdown_config& 
 sequence& append_block_container(sequence& parent, const markdown_config& config, float left_indent = 0.f, bool quote_style = false) {
 	auto hdl = parent.create_back([&](sequence& seq) {
 		seq.set_style();
-		seq.set_layout_spec(layout::layout_policy::hori_major);
-		seq.template_cell.set_pending();
+		seq.set_layout_spec(layout::direction::vertical);
+		seq.template_cell.fit_content();
 		seq.template_cell.set_pad({config.block_pad, config.block_pad});
 		if(quote_style) {
 			util::sync_set_elem_style(seq, styles::quote, config.style_family_name);
 		}
 	});
-	hdl.cell().set_pending();
+	hdl.cell().fit_content();
 	hdl.cell().set_pad({config.block_pad, config.block_pad});
 	// if(left_indent > 0.f) {
 	// 	hdl.elem().set_self_border({});
@@ -660,39 +660,39 @@ void build_list(sequence& parent, const md::list& node, const markdown_config& c
 	const auto item_count = static_cast<std::uint32_t>(node.items.size());
 	if(item_count == 0) return;
 
-	// Column spec: [pending (marker), passive (content)]
-	grid_mixed col_spec;
+	// Columns: measure the marker, give the text the remaining width.
+	grid_tracks col_spec;
 	col_spec.heads.push_back({
-		layout::stated_size{layout::size_category::pending, 0},
+		layout::content(),
 		align::padding1d{config.table_pad, config.table_pad}
 	});
 	col_spec.heads.push_back({
-		layout::stated_size{layout::size_category::passive, 1},
+		layout::fill(1),
 		align::padding1d{config.table_pad, config.table_pad}
 	});
 
 	// Row spec: [pending] * item_count
-	grid_mixed row_spec;
+	grid_tracks row_spec;
 	row_spec.heads.reserve(static_cast<std::size_t>(item_count) * 2);
 	for(std::uint32_t i = 0; i < item_count; ++i){
 		row_spec.heads.push_back({
-			layout::stated_size{layout::size_category::mastering, 60},
+			layout::fixed(60),
 			align::padding1d{2.f, 2.f}
 		});
 		row_spec.heads.push_back({
-			layout::stated_size{layout::size_category::pending, 0},
+			layout::content(),
 			align::padding1d{2.f, 2.f}
 		});
 	}
 
 	auto grid_hdl = parent.create_back([&](grid& g) {
 		g.set_style();
-		g.set_expand_policy(layout::expand_policy::resize_to_fit);
+		g.set_sizing(layout::sizing::intrinsic);
 	}, math::vector2<grid_dim_spec>{
 		grid_dim_spec{std::move(col_spec)},
 		grid_dim_spec{std::move(row_spec)}
 	});
-	grid_hdl.cell().set_pending();
+	grid_hdl.cell().fit_content();
 	grid_hdl.cell().set_pad({config.block_pad, config.block_pad});
 
 	auto& g = grid_hdl.elem();
@@ -715,7 +715,7 @@ void build_list(sequence& parent, const md::list& node, const markdown_config& c
 					{.type = grid_extent_type::src_extent, .desc = {0, 1}},
 					{.type = grid_extent_type::src_extent, .desc = {static_cast<std::uint16_t>(row * 2), 1}}
 				};
-				marker_hdl.cell().unsaturate_cell_elem_align = align::pos::bottom_right;
+				marker_hdl.cell().content_align = align::pos::bottom_right;
 			} else {
 				auto marker_hdl = g.create_back([&](direct_label& label){
 					setup_label_base(label, config);
@@ -730,7 +730,7 @@ void build_list(sequence& parent, const md::list& node, const markdown_config& c
 					{.type = grid_extent_type::src_extent, .desc = {0, 1}},
 					{.type = grid_extent_type::src_extent, .desc = {static_cast<std::uint16_t>(row * 2), 1}}
 				};
-				marker_hdl.cell().unsaturate_cell_elem_align = align::pos::bottom_right;
+				marker_hdl.cell().content_align = align::pos::bottom_right;
 			}
 		}
 
@@ -738,8 +738,8 @@ void build_list(sequence& parent, const md::list& node, const markdown_config& c
 		{
 			auto content_hdl = g.create_back([&](sequence& seq){
 				seq.set_style();
-				seq.set_layout_spec(layout::layout_policy::hori_major);
-				seq.template_cell.set_pending();
+				seq.set_layout_spec(layout::direction::vertical);
+				seq.template_cell.fit_content();
 				seq.template_cell.set_pad({2.f, 2.f});
 				build_blocks(seq, item.blocks, config, depth + 1);
 			});
@@ -747,7 +747,7 @@ void build_list(sequence& parent, const md::list& node, const markdown_config& c
 				{.type = grid_extent_type::src_extent, .desc = {1, 1}},
 				{.type = grid_extent_type::src_extent, .desc = {static_cast<std::uint16_t>(row * 2), 2}}
 			};
-			content_hdl.cell().unsaturate_cell_elem_align = align::pos::center_left;
+			content_hdl.cell().content_align = align::pos::center_left;
 		}
 		++number;
 	}
@@ -760,22 +760,22 @@ void build_table(sequence& parent, const md::table& node, const markdown_config&
 
 
 	auto table_hdl = parent.create_back([&](scroll_adaptor<md_table>& s) {
-		s.set_layout_spec(layout::layout_policy::vert_major);
-		s.set_expand_policy(layout::expand_policy::resize_to_fit);
+		s.set_layout_spec(layout::direction::horizontal);
+		s.set_sizing(layout::sizing::intrinsic);
 		s.set_overlay_bar(true);
 		s.set_style();
 
 		auto& tbl = s.get_elem();
 		tbl.set_style();
 		tbl.set_extent_spec(math::vector2<grid_dim_spec>{
-		   grid_all_pending{num_cols, {config.table_pad, config.table_pad}},
-		   grid_all_pending{num_rows, {config.table_pad, config.table_pad}}
+		   repeat_track{num_cols, {layout::content(), {config.table_pad, config.table_pad}}},
+		   repeat_track{num_rows, {layout::content(), {config.table_pad, config.table_pad}}}
 	   });
-		tbl.set_expand_policy(layout::expand_policy::resize_to_fit);
+		tbl.set_sizing(layout::sizing::intrinsic);
 		tbl.config_ = config;
-	}, layout::layout_specifier::fixed(layout::layout_policy::vert_major));
+	}, layout::layout_specifier::fixed(layout::direction::horizontal));
 
-	table_hdl.cell().set_pending();
+	table_hdl.cell().fit_content();
 	table_hdl.cell().set_pad({config.block_pad, config.block_pad});
 
 	auto& tbl = table_hdl.elem();
@@ -908,7 +908,7 @@ void build_blocks(sequence& parent, const node_list& nodes, const markdown_confi
 				auto hdl = parent.create_back([&](markdown_separator& sep) {
 					sep.set_style();
 				});
-				hdl.cell().set_pending();
+				hdl.cell().fit_content();
 				hdl.cell().margin.set_hori(12);
 				hdl.cell().set_pad({config.block_pad * 0.5f, config.block_pad * 0.5f});
 			},
@@ -959,8 +959,8 @@ export inline elem_ptr build_markdown(
 ) {
 	elem_ptr root{scene, parent, [text = std::u32string{markdown_text}, config, depth](sequence& seq) {
 		seq.set_style();
-		seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major));
-		seq.template_cell.set_pending();
+		seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::direction::horizontal));
+		seq.template_cell.fit_content();
 		seq.template_cell.set_pad({config.block_pad, config.block_pad});
 		append_markdown(seq, text, config, depth);
 		seq.notify_isolated_layout_changed();

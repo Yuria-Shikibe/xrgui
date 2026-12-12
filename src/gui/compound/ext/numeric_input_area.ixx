@@ -293,7 +293,15 @@ public:
 
 	}
 
-	void set_value(value_type val) {
+    void set_limits(value_type minimum, value_type maximum, value_type step) {
+        if (!(minimum <= maximum && step > 0)) throw std::invalid_argument("invalid numeric input range");
+        valid_rng={minimum,maximum};
+        move_step_=step;
+        set_value_no_propagate(cur_);
+        update_arrow_(cur_);
+    }
+
+    void set_value(value_type val) {
 		val = std::clamp(val, valid_rng.from, valid_rng.to);
 		if(get_current_value() == val)return;
 		this->set_text_display_(val);
@@ -318,37 +326,37 @@ public:
 		interactivity = interactivity_flag::enabled;
 		extend_focus_until_mouse_drop = true;
 		
-		set_expand_policy(layout::expand_policy::passive);
+		set_sizing(layout::sizing::assigned);
 		this->create(0, [this](sequence& display){
 			display.template_cell.set_pad({4, 4});
-			display.set_layout_spec(layout::layout_specifier::fixed(layout::layout_policy::vert_major));
+			display.set_layout_spec(layout::layout_specifier::fixed(layout::direction::horizontal));
 			display.set_style();
-			display.set_expand_policy(layout::expand_policy::passive);
+			display.set_sizing(layout::sizing::assigned);
 			display.create_back([this](arrow& a){
-				a.set_min_extent({40, 0});
+				a.set_min_extent({24, 0});
 				a.config.margin = 2;
 				a.set_self_border(gui::border_t{.left = 2}.set_vert(2));
 				util::sync_set_elem_style(a, style::family_variant::base_only);
-			}, true).cell().set_size({layout::size_category::scaling, .56f});
+			}, true).cell().set_size(layout::aspect(.56f));
 			display.create_back([this](direct_label& label){
 				label_ = &label;
 				label.text_entire_align = align::pos::center;
-				label.set_expand_policy(layout::expand_policy::passive);
+				label.set_sizing(layout::sizing::assigned);
 				label.set_style();
 				label.set_fit_type(label_fit_type::scl);
-			});
+			}).cell().fill();
 			display.create_back([this](arrow& a){
-				a.set_min_extent({40, 0});
+				a.set_min_extent({24, 0});
 				a.config.margin = 2;
 				a.set_self_border(gui::border_t{.right = 2}.set_vert(2));
 				util::sync_set_elem_style(a, style::family_variant::base_only);
-			}, false).cell().set_size({layout::size_category::scaling, .56f});
+			}, false).cell().set_size(layout::aspect(.56f));
 		});
 
 		this->create(1, [this](numeric_text_edit& edit){
 			text_edit_ = &edit;
 			edit.set_view_type(text_edit_view_type::align_y);
-			edit.set_expand_policy(layout::expand_policy::passive);
+			edit.set_sizing(layout::sizing::assigned);
 			util::sync_set_elem_style(edit, style::family_variant::base_only);
 		});
 

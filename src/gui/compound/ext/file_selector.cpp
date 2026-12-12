@@ -187,7 +187,7 @@ public:
 	[[nodiscard]] trace_entry(scene& scene, elem* parent, file_selector& selector,
 	                          const std::filesystem::path& path_,
 	                          bool is_root = false)
-	: head_body(scene, parent, layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major)), selector(&selector), path(path_){
+	: head_body(scene, parent, layout::directional_layout_specifier::fixed(layout::direction::horizontal)), selector(&selector), path(path_){
 		create_head([&](button<direct_label>& l){
 			set_style_base_only(l);
 			l.set_fit_type(label_fit_type::scl);
@@ -203,7 +203,7 @@ public:
 			set_style_base_only(l);
 		});
 		set_pad(4);
-		set_head_size({layout::size_category::pending});
+		set_head_size(layout::content());
 		set_body_size(40);
 	}
 
@@ -268,7 +268,7 @@ arrow_button::arrow_button(scene& scene, elem* parent) : elem(scene, parent){
 				t.create_back([](gui::direct_label& b){
 					using namespace std::literals;
 					b.set_tokenized_text(typesetting::tokenized_text{U"No More Other Dirs"sv});
-				}).cell().set_pending();
+				}).cell().fit_content();
 			}
 		});
 }
@@ -279,7 +279,7 @@ struct current_position_bar : flipper<2>{
 	[[nodiscard]] current_position_bar(scene& scene, elem* parent, file_selector& s)
 		: flipper(scene, parent), selector(&s){
 		interactivity = interactivity_flag::enabled;
-		set_expand_policy(layout::expand_policy::passive);
+		set_sizing(layout::sizing::assigned);
 	}
 
 	void set_default_appearance() override{
@@ -456,7 +456,7 @@ file_selector& file_selector::file_entry::get_file_selector() const noexcept{
 
 file_selector::file_entry::file_entry(scene& scene, elem* parent, file_selector& selector,
                                       file_selector::path&& entry_path)
-	: head_body(scene, parent, layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major)), selector(&selector), path(std::move(entry_path)){
+	: head_body(scene, parent, layout::directional_layout_specifier::fixed(layout::direction::horizontal)), selector(&selector), path(std::move(entry_path)){
 	interactivity = interactivity_flag::intercept;
 
 	std::error_code ec;
@@ -480,9 +480,9 @@ file_selector::file_entry::file_entry(scene& scene, elem* parent, file_selector&
 		l.set_transform_config({.scale = {.75f, .75f}});
 	});
 
-	set_head_size({layout::size_category::scaling});
+	set_head_size(layout::aspect());
 	set_pad(16);
-	set_expand_policy(layout::expand_policy::passive);
+	set_sizing(layout::sizing::assigned);
 }
 
 void file_selector::file_entry::set_default_appearance(){
@@ -517,21 +517,21 @@ void file_selector::set_default_appearance(){
 }
 
 file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode) : head_body(
-		scene, parent, layout::directional_layout_specifier::fixed(layout::layout_policy::hori_major)),
+		scene, parent, layout::directional_layout_specifier::fixed(layout::direction::vertical)),
 	mode_(mode){
 	prov_path_->update_value_quiet(this);
 	interactivity = interactivity_flag::children_only;
 
 	this->create_head([this](head_body_no_invariant& s){
-		s.set_expand_policy(layout::expand_policy::passive);
+		s.set_sizing(layout::sizing::assigned);
 		s.set_style();
 
 		s.create_head([this](sequence& seq){
 			menu = &seq;
 			set_style_edge_only(seq);
-			seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major));
-			seq.set_expand_policy(layout::expand_policy::passive);
-			seq.template_cell.set_size({layout::size_category::scaling});
+			seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::direction::horizontal));
+			seq.set_sizing(layout::sizing::assigned);
+			seq.template_cell.set_size(layout::aspect());
 			seq.template_cell.set_pad({2, 2});
 
 			{
@@ -579,35 +579,35 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 			}
 
 			seq.create_back([this](current_position_bar& bar){
-				bar.set_expand_policy(layout::expand_policy::passive);
+				bar.set_sizing(layout::sizing::assigned);
 				bar.create(0, [this](overflow_sequence& ovf_seq){
 					directory_trace_ = &ovf_seq;
 					util::sync_set_elem_style(ovf_seq, style::family_variant::general_static);
-					ovf_seq.template_cell.set_pending();
+					ovf_seq.template_cell.fit_content();
 					ovf_seq.template_cell.set_pad({2, 2});
 					ovf_seq.set_style();
 
 					auto [_, cell] = ovf_seq.create_overflow_elem([](icon_frame& i){
 						i.set_style();
 					}, gui::assets::builtin::shape_id::more);
-					cell.set_size({layout::size_category::scaling});
-					ovf_seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major));
+					cell.set_size(layout::aspect());
+					ovf_seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::direction::horizontal));
 					ovf_seq.set_split_index(2);
 				});
 
 				bar.create(1, [this](path_edit& edit){
 					edit_current_directory_ = &edit;
 					edit.set_view_type(text_edit_view_type::align_y);
-					edit.set_expand_policy(layout::expand_policy::passive);
+					edit.set_sizing(layout::sizing::assigned);
 					edit.set_style();
 				});
-			}, *this).cell().set_passive().set_pad({16});
+			}, *this).cell().fill().set_pad({16});
 		});
 
 		s.create_body([this](sequence& seq){
-			seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major));
+			seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::direction::horizontal));
 			set_style_edge_only(seq);
-			seq.template_cell.set_from_ratio().set_pad({2, 2});
+			seq.template_cell.set_size(layout::aspect()).set_pad({2, 2});
 
 			seq.create_back([](sort_type_button& b){ set_style_base_only(b); }, *this);
 			seq.create_back([](sort_method_button& b){ set_style_base_only(b); }, *this);
@@ -619,33 +619,33 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 				edit.set_filter_characters(platform::get_invalid_filename_chars());
 				edit.set_view_type(text_edit_view_type::align_y);
 				set_style_side_bar(edit);
-			}, *this).cell().set_passive();
+			}, *this).cell().fill();
 
 			if(mode_ == file_selector_mode::save){
 				seq.create_back([this](save_file_name_edit& edit){
 					edit_save_file_name_ = &edit;
 					edit.set_view_type(text_edit_view_type::align_y);
 					set_style_side_bar(edit);
-				}, *this).cell().set_passive();
+				}, *this).cell().fill();
 			}
 
-			seq.set_expand_policy(layout::expand_policy::passive);
+			seq.set_sizing(layout::sizing::assigned);
 		});
 	});
 
 	this->create_body([&](split_pane& b){
-		b.set_expand_policy(layout::expand_policy::passive);
+		b.set_sizing(layout::sizing::assigned);
 		b.set_style();
 		b.set_split_pos(.3f);
 
 		b.create_head([this](scroll_adaptor<sequence>& p){
 			set_style_edge_only(p);
-			p.set_layout_spec(layout::layout_specifier::fixed(layout::layout_policy::hori_major));
+			p.set_layout_spec(layout::layout_specifier::fixed(layout::direction::vertical));
 			auto& seq = p.get_elem();
 			this->quick_access_entries_ = &seq;
 
 			seq.set_style();
-			seq.set_expand_policy(layout::expand_policy::prefer);
+			seq.set_sizing(layout::sizing::prefer);
 			seq.template_cell.set_size(60);
 			seq.template_cell.set_pad({3, 3});
 
@@ -659,7 +659,7 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 				prog.set_self_border(gui::border_t{}.set(32));
 				prog.set_style(style::make_ring_progress_style(32));
 				prog.set_progress_state(progress_state::rough);
-			}).cell().set_passive();
+			}).cell().fill();
 
 			gui::request_async(
 				*this,
@@ -696,9 +696,9 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 
 		b.create_body([&](scroll_adaptor<sequence>& p){
 			set_style_edge_only(p);
-			p.set_layout_spec(layout::layout_specifier::fixed(layout::layout_policy::hori_major));
+			p.set_layout_spec(layout::layout_specifier::fixed(layout::direction::vertical));
 			sequence& entries_seq = p.get_elem();
-			entries_seq.set_expand_policy(layout::expand_policy::prefer);
+			entries_seq.set_sizing(layout::sizing::prefer);
 			entries_seq.set_style();
 			entries_seq.template_cell.set_size(60);
 			entries_seq.template_cell.set_pad({3, 3});
@@ -706,12 +706,12 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 
 		});
 
-		b.set_layout_spec(layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major));
+		b.set_layout_spec(layout::directional_layout_specifier::fixed(layout::direction::horizontal));
 
 	});
 
-	set_head_size({layout::size_category::mastering, 160});
-	set_expand_policy(layout::expand_policy::prefer);
+	set_head_size(layout::fixed(160));
+	set_sizing(layout::sizing::prefer);
 	set_pad(8);
 
 	visit_directory(std::filesystem::current_path());

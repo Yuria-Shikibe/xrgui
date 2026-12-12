@@ -154,13 +154,10 @@ export
 inline target_known_node_ptr<elem> make_debug_elem_style(){
 	auto frame_leaf = tree_leaf{primitives::draw_debug_frame{}, std::in_place_type<elem>};
 	auto background_leaf = tree_leaf{primitives::draw_debug_background{}, std::in_place_type<elem>};
-	auto metrics_leaf = tree_metrics_leaf{[]{ return style_tree_metrics{.inset = default_border}; },
-	                                      std::in_place_type<elem>};
-	auto debug_tree = tree_tuple_fork{
-		layer_router{style_config{0b01}, std::move(frame_leaf)},
-		layer_router{style_config{0b10}, std::move(background_leaf)},
-		std::move(metrics_leaf)
-	};
+	auto debug_tree = style::sequence(
+		layer<1>(std::move(frame_leaf)),
+		layer<2>(std::move(background_leaf)),
+		metrics(default_border));
 	return make_tree_node_ptr(std::move(debug_tree));
 }
 

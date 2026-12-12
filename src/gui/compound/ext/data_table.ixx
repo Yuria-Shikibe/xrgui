@@ -129,7 +129,7 @@ public:
 		return (table_entries_.size() + col - 1) / col;
 	}
 
-	std::optional<math::vec2> pre_acquire_size(layout::optional_mastering_extent extent){
+	std::optional<math::vec2> pre_acquire_size(layout::constraints extent){
 		auto head_requried_ext = layout_heads();
 		head_requried_ext.y += (config_.entry_height + config_.pad.y) * get_row_count();
 		extent_ = head_requried_ext;
@@ -545,7 +545,7 @@ struct elem_slot_interface_schema_spec<cpd::data_table_desc, scroll_adaptor_base
 		if(element.check_changed())element.try_update_glyph_layouts();
 	}
 
-	std::optional<math::vec2> pre_acq_size(cpd::data_table_desc& element, layout::optional_mastering_extent bound) const{
+	std::optional<math::vec2> pre_acq_size(cpd::data_table_desc& element, layout::constraints bound) const{
 		return element.pre_acquire_size(bound);
 	}
 
@@ -570,7 +570,7 @@ private:
 
 public:
 	[[nodiscard]] data_table(scene& scene, elem* parent)
-		: scroll_adaptor(scene, parent, layout::layout_specifier::fixed(layout::layout_policy::none)){
+		: scroll_adaptor(scene, parent, layout::layout_specifier::fixed(layout::direction::none)){
 	}
 
 	void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override{

@@ -350,6 +350,25 @@ struct scene : scene_shared_resources{
 	friend void util::update_erase(const elem& e, update_channel channel);
 
 private:
+	struct style_binding {
+		std::string family;
+		std::size_t variant;
+		void (*refresh)(elem&, const style_binding&);
+		style::style_revision signal;
+		std::uint64_t observed{};
+		void update(elem& target) {
+			if(observed == signal->version) return;
+			observed = signal->version;
+			refresh(target, *this);
+		}
+	};
+	using binding_map = std::unordered_map<elem*, style_binding>;
+	binding_map style_bindings_;
+	binding_map content_bindings_;
+	std::unordered_set<elem*> dynamic_style_metrics_;
+	std::uint64_t style_revision_{};
+	bool playing_draws_{};
+
 	UI_MAIN_THREAD_ACCESS_ONLY UI_TRANSIENT renderer_frontend renderer_{};
 	std::thread::id ui_main_thread_id{std::this_thread::get_id()};
 
@@ -747,6 +766,8 @@ public:
 		return input_handler_.has_scroll_focus();
 	}
 
+    [[nodiscard]] bool has_key_focus() const noexcept { return input_handler_.has_key_focus(); }
+
 	[[nodiscard]] bool has_cursor_focus() const noexcept{
 		return input_handler_.has_cursor_focus();
 	}
@@ -869,7 +890,11 @@ private:
 
 		{
 			target.apply_update_state_changes();
-			active_update_elems_.merge(std::move(target.active_update_elems_));
+			style_bindings_.merge(target.style_bindings_);
+		content_bindings_.merge(target.content_bindings_);
+		dynamic_style_metrics_.merge(target.dynamic_style_metrics_);
+		style_revision_ = 0;
+		active_update_elems_.merge(std::move(target.active_update_elems_));
 		}
 
 		{
@@ -1036,10 +1061,16 @@ public:
 	}
 
 	void draw(){
-		draw_impl(get_region());
+		draw(get_region());
 	}
 
 	void draw(rect region){
+		assert(!playing_draws_);
+		struct playback_guard {
+			bool& playing;
+			~playback_guard() { playing = false; }
+		} guard{playing_draws_};
+		playing_draws_ = true;
 		draw_impl(region);
 	}
 

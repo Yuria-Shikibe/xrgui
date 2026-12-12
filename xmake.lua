@@ -113,25 +113,6 @@ target("xrgui.image_storage")
     add_files("src/graphic/image/image_memory.cpp", "src/graphic/image/image_view_registry*.cpp")
 target_end()
 
-rule("media.svg_to_bin")
-    set_extensions(".svg")
-    on_build_file(function (target, sourcefile, opt)
-        import("core.project.config")
-        import("utils.binary.bin2c")
-
-        local my_res_inc = path.join(config.builddir(), ".assets", "includes")
-        local src_basedir = path.join(current_dir, "properties/assets_raw/gen")
-        local rel_path = path.relative(sourcefile, src_basedir)
-        local headerfile = path.join(my_res_inc, rel_path .. ".h")
-
-        if not os.isfile(headerfile) or os.mtime(headerfile) < os.mtime(sourcefile) then
-            os.mkdir(path.directory(headerfile))
-            print("generating.bin2c " .. headerfile)
-            bin2c(sourcefile, headerfile)
-        end
-    end)
-rule_end()
-
 local function add_xrgui_target_options()
     set_policy("build.c++.modules", true)
     set_languages("c++latest")
@@ -139,72 +120,7 @@ local function add_xrgui_target_options()
     add_cxflags("/bigobj", {tools = "cl"})
 end
 
-local function add_xrgui_core_deps()
-    add_deps("xrgui.graphic.types", {public = true})
-    add_deps("xrgui.render_graph", {public = true})
-    add_deps("mo_yanxi.utility", "mo_yanxi.vulkan_wrapper", "mo_yanxi.react_flow", {public = true})
-    add_deps("xrgui.shaders", {public = true})
-
-    add_packages("msdfgen", {public = true})
-    add_packages("freetype", {public = true})
-    add_packages("harfbuzz", {public = true})
-    add_packages("mimalloc", {public = true})
-    add_packages("nanosvg")
-    add_packages("gtl", {public = true})
-    add_packages("spirv-reflect", {public = true})
-    add_packages("simdutf")
-    add_packages("toml++", {public = true})
-
-    add_includedirs("./external/include")
-    add_includedirs("./external/include/vendor/xenium", {public = true})
-    add_includedirs("./external/plf_hive")
-    add_includedirs("./external/small_vector/source/include")
-    add_includedirs(path.join(magic_enum_dir, "include"), {public = true})
-
-    add_defines("MO_YANXI_ALLOCATOR_2D_USE_STD_MODULE", "MO_YANXI_ALLOCATOR_2D_HAS_MATH_VECTOR2", {public = true})
-    add_defines("MO_YANXI_DATA_FLOW_DISABLE_THREAD_CHECK", {public = true})
-    add_defines('MO_YANXI_LOG_SOURCE_ROOT="' .. root_dir:gsub("\\", "/") .. '/"', {public = true})
-    -- msvc 新版好像没这问题了，哪天删了，，，
-
-    add_deps("xrgui.image_storage", {public = true})
-    add_files(path.join(magic_enum_dir, "module/magic_enum.cppm"), {
-        public = true
-    })
-    add_files("./src/**.cpp")
-    add_files("./src/**.ixx", {public = true})
-    remove_files("./src/graphic/image/image_memory.ixx", "./src/graphic/image/image_memory.cpp")
-    remove_files("./src/graphic/image/image_view_registry*.ixx", "./src/graphic/image/image_view_registry*.cpp")
-    remove_files("./src/graphic/image/recorded_command.ixx")
-    remove_files("./src/graphic/render_graph/**.cpp")
-    remove_files("./src/graphic/render_graph/**.ixx")
-    remove_files("./src/graphic/render_effects/**.ixx")
-    remove_files("./src/platform/sha256.ixx", "./src/platform/file_publish.ixx")
-    remove_files("./src/graphic/resource_types.ixx")
-    remove_files("./src/graphic/shader_types.ixx")
-    remove_files("./src/graphic/shader_schema.ixx", "./src/graphic/shader_definition.ixx", "./src/graphic/shader_reflect.ixx")
-
-    --add_cxflags("/wd4267", "/wd4244", "/wd4305", {tools = {"cl", "clang_cl"}})
-end
-
-local function add_xrgui_default_stack()
-    add_xrgui_core_deps()
-
-    add_packages("glfw", {public = true})
-    add_packages("miniaudio")
-    add_files("src.backends/universal/**.ixx", {public = true})
-    add_files("src.backends/miniaudio/**.ixx", {public = true})
-    add_files("src.backends/miniaudio/**.cpp")
-    add_files("src.backends/vulkan/**.ixx", {public = true})
-    add_files("src.backends/vulkan/**.cpp")
-    add_files("src.backends/vulkan_glfw/**.ixx", {public = true})
-    add_files("src.backends/vulkan_glfw/**.cpp")
-
-    add_files("gui.config/**.ixx", {public = true})
-    add_files("gui.config/**.cpp")
-
-
-    add_rules("media.svg_to_bin")
-    add_files("properties/assets_raw/gen/**.svg")
+local function add_gui_assets()
 
     on_config(function (target)
         import("core.project.config")
@@ -232,11 +148,30 @@ local function add_xrgui_default_stack()
         local summary_lines = { "#pragma once\n" }
 
         local src_basedir = path.join(current_dir, "properties/assets_raw/gen")
+        -- Normalize and embed before any module can include assets_summary.h,
+        -- including the first build where the generated SVG tree is absent.
+        import("utils.binary.bin2c")
+        local raw = path.join(current_dir, "properties/assets_raw")
+        for _, file in ipairs(os.files(path.join(raw, "icons/**.svg"))) do
+            local dst = path.join(src_basedir, path.relative(file, raw))
+            if not os.isfile(dst) or os.mtime(dst) < os.mtime(file) then
+                os.vrunv("py", {path.join(raw, "svg_normalize.py"), "-i", path.join(raw, "icons"),
+                                "-o", path.join(src_basedir, "icons")})
+                break
+            end
+        end
         local svg_files = os.files(path.join(src_basedir, "**.svg"))
+        table.sort(svg_files)
 
         for _, file in ipairs(svg_files) do
             local rel_path = path.relative(file, src_basedir)
             local inc_path = (rel_path .. ".h"):gsub("\\", "/")
+
+            local header = path.join(my_res_inc, inc_path)
+            if not os.isfile(header) or os.mtime(header) < os.mtime(file) then
+                os.mkdir(path.directory(header))
+                bin2c(file, header)
+            end
 
             local dir = path.directory(rel_path)
             local ns_decl, ns_close = "", ""
@@ -248,14 +183,11 @@ local function add_xrgui_default_stack()
 
             local var_name = path.filename(rel_path):gsub("[%.%-]", "_")
             table.insert(summary_lines, string.format([[
-        %s#if __has_include("%s")
+        %s
         constexpr inline char %s[] = {
         #include "%s"
         };
-        #else
-        constexpr inline char %s[] = {};
-        #endif
-        %s]], ns_decl, inc_path, var_name, inc_path, var_name, ns_close))
+        %s]], ns_decl, var_name, inc_path, ns_close))
         end
 
         local new_content = table.concat(summary_lines, "\n")
@@ -264,6 +196,87 @@ local function add_xrgui_default_stack()
             io.writefile(summary_header_path, new_content)
         end
     end)
+
+end
+
+local function shared_target()
+    add_xrgui_target_options()
+    set_kind("static")
+    set_default(false)
+    set_policy("build.fence", true)
+    set_policy("build.c++.modules.reuse", false)
+    add_includedirs("external/include", "external/plf_hive", "external/small_vector/source/include", {public=true})
+    add_defines('MO_YANXI_LOG_SOURCE_ROOT="' .. root_dir:gsub("\\", "/") .. '/"', {public=true})
+end
+
+target("xrgui.foundation")
+    shared_target()
+    add_deps("mo_yanxi.utility", {public=true})
+    add_packages("msdfgen", "freetype", "nanosvg", {public=true})
+    add_includedirs(path.join(magic_enum_dir, "include"), {public=true})
+    add_files(path.join(magic_enum_dir, "module/magic_enum.cppm"), {public=true})
+    if is_plat("windows") then add_syslinks("ole32", {public=true}) end
+    for _, unit in ipairs({"graphic/color", "graphic/image/graphic.bitmap", "io.image", "graphic/msdf",
+                            "font/adaptor", "font/font", "log/log", "platform/platform", "platform/thread"}) do
+        local base = path.join(current_dir, "src", unit)
+        add_files(base .. ".ixx", {public=true})
+        if os.isfile(base .. ".cpp") then add_files(base .. ".cpp") end
+    end
+target_end()
+
+target("xrgui.atlas")
+    shared_target()
+    add_deps("xrgui.foundation", "xrgui.image_storage", "xrgui.graphic.types", {public=true})
+    add_packages("gtl", {public=true})
+    add_files("src/graphic/image/image_atlas*.ixx", "src/graphic/image/image_region*.ixx", {public=true})
+    add_files("src/graphic/image/image_atlas*.cpp")
+target_end()
+
+target("xrgui.gui")
+    shared_target()
+    add_deps("xrgui.atlas", "mo_yanxi.react_flow", {public=true})
+    add_packages("harfbuzz", "simdutf", "toml++", "glfw", {public=true})
+    add_defines("MO_YANXI_DATA_FLOW_DISABLE_THREAD_CHECK", {public=true})
+    if is_plat("windows") then add_syslinks("advapi32", "imm32", "shell32", "user32", {public=true}) end
+    for _, dir in ipairs({"gui", "audio", "behavior", "i18n", "util", "font", "graphic/instruction_draw"}) do
+        add_files("src/" .. dir .. "/**.ixx", {public=true})
+        if #os.files(path.join(current_dir,"src",dir,"**.cpp")) > 0 then add_files("src/" .. dir .. "/**.cpp") end
+    end
+    remove_files("src/font/adaptor.ixx", "src/font/font.ixx", "src/font/font.cpp","src/graphic/instruction_draw/batch.backend.ixx")
+    add_files("src/*.ixx","src/platform/memory.ixx","src/platform/glfw.ixx","src/platform/font.ixx","src/graphic/hlsl_alias.ixx","src/graphic/gradient.ixx","src/graphic/camera2.ixx","src/graphic/grid_generator.ixx", {public=true})
+    remove_files("src/io.image.ixx")
+    add_files("gui.config/default/style/**.ixx", "gui.config/default/example.constants.ixx","gui.config/default/gui.assets.ixx", {public=true})
+    add_files("gui.config/default/style/**.cpp", "gui.config/default/gui.assets.cpp")
+    add_gui_assets()
+target_end()
+
+-- Compatibility stack: only compile the application and renderer pieces
+-- that are not already owned by the shared libraries.
+local function add_xrgui_core_deps()
+    add_deps("xrgui.gui", "xrgui.render_graph", "xrgui.shaders", {public = true})
+    add_packages("spirv-reflect", {public = true})
+    add_files("src/graphic/compositor/**.ixx", "src/graphic/shaderc.ixx",
+              "src/graphic/instruction_draw/batch.backend.ixx", {public=true})
+    add_files("src/vectorization_check.cpp", "src/graphic/image/concurrentqueue.thread_exit.cpp")
+end
+
+local function add_xrgui_default_stack()
+    add_xrgui_core_deps()
+
+    add_packages("glfw", {public = true})
+    add_packages("miniaudio")
+    add_files("src.backends/universal/**.ixx", {public = true})
+    add_files("src.backends/miniaudio/**.ixx", {public = true})
+    add_files("src.backends/miniaudio/**.cpp")
+    add_files("src.backends/vulkan/**.ixx", {public = true})
+    add_files("src.backends/vulkan/**.cpp")
+    add_files("src.backends/vulkan_glfw/**.ixx", {public = true})
+    add_files("src.backends/vulkan_glfw/**.cpp")
+
+    add_files("gui.config/default/*.ixx", {public=true})
+    add_files("gui.config/default/*.cpp")
+    remove_files("gui.config/default/example.constants.ixx", "gui.config/default/gui.assets.ixx",
+                 "gui.config/default/gui.assets.cpp")
 
     after_build(function (target)
         local dst_dir = target:targetdir()
@@ -312,6 +325,9 @@ target("xrgui.shaders")
 target_end()
 
 target("xrgui.default")
+    -- Match xrgui.gui's isolated MSVC header units and transitive IFC graph.
+    set_policy("build.fence", true)
+    set_policy("build.c++.modules.reuse", false)
     set_kind("object")
     add_xrgui_target_options()
 

@@ -25,6 +25,25 @@ export import align;
 namespace mo_yanxi::gui{
 export namespace align = ::mo_yanxi::align;
 
+export namespace style {
+	struct fixed_spacing {
+		using fixed_metrics = void;
+		style_tree_metrics value;
+		constexpr style_tree_metrics operator()() const noexcept { return value; }
+	};
+	[[nodiscard]] inline auto metrics(border_t spacing) {
+		return metrics<elem>(fixed_spacing{{.inset = spacing}});
+	}
+	[[nodiscard]] inline auto metrics(theme_ref<border_t> spacing) {
+		return metrics<elem>([v = std::move(spacing)]() noexcept {
+			return style_tree_metrics{.inset = v.get_value()};
+		});
+	}
+	[[nodiscard]] inline auto inset(border_t spacing) {
+		return metrics<elem>(fixed_spacing{{.inherited = spacing}});
+	}
+}
+
 template <typename Owner>
 concept react_flow_scene_owner = std::derived_from<std::remove_cvref_t<Owner>, scene>;
 
@@ -132,9 +151,9 @@ export
 template <typename E>
 	requires (std::is_enum_v<E> && std::convertible_to<std::underlying_type_t<E>, std::size_t>)
 void sync_set_elem_style(elem& e, E v, std::string_view style_family_name){
-	e.sync_run([v, style_family_name](elem& el){
+	e.sync_run([v, name = std::string{style_family_name}](elem& el){
 		el.set_style_assume_synced(
-			el.get_style_tree_manager().get_slice<elem>().value().get_or_default(style_family_name, std::to_underlying(v)));
+			el.get_style_tree_manager().resolve<elem>(name, v));
 	});
 }
 

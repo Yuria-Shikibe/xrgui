@@ -30,15 +30,16 @@ private:
 	float drag_progress_{0.f};
 
 	void update_separator(){
-		set_head_size({layout::size_category::passive, separator_position_.base});
-		set_body_size({layout::size_category::passive, 1.f - separator_position_.base});
+		set_head_size(layout::fill(separator_position_.base));
+		set_body_size(layout::fill(1.f - separator_position_.base));
 		notify_isolated_layout_changed();
 	}
 
 	void move_separator(math::vec2 delta){
-		auto [major_p, minor_p] = layout::get_vec_ptr(get_layout_policy());
+		auto [major_p, minor_p] = layout::get_vec_ptr(get_direction());
 		auto offset_in_minor = delta.*minor_p;
-		auto minor_ext = content_extent().*minor_p - pad_;
+		auto minor_ext = content_extent().*minor_p - pad_ * get_scaling().*minor_p;
+		if(minor_ext <= 0) return;
 		auto delta_offset = offset_in_minor / minor_ext;
 
 
@@ -70,16 +71,16 @@ private:
 	}
 
 public:
-	split_pane(scene& scene, elem* parent, const layout::directional_layout_specifier layout_policy)
-		: head_body_no_invariant(scene, parent, layout_policy){
+	split_pane(scene& scene, elem* parent, const layout::directional_layout_specifier direction)
+		: head_body_no_invariant(scene, parent, direction){
 		extend_focus_until_mouse_drop = true;
 		interactivity = interactivity_flag::enabled;
-		set_head_size({layout::size_category::passive, .5f});
-		set_body_size({layout::size_category::passive, .5f});
+		set_head_size(layout::fill(.5f));
+		set_body_size(layout::fill(.5f));
 	}
 
 	split_pane(scene& scene, elem* parent)
-		: split_pane(scene, parent, layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major)){
+		: split_pane(scene, parent, layout::directional_layout_specifier::fixed(layout::direction::horizontal)){
 	}
 
 	bool update(float delta_in_ticks) override{
@@ -202,12 +203,13 @@ public:
 					.drag_progress_ > 0.0f);
 				if(!enable_split_draw) return;
 				const float paneOpacity = util::get_final_draw_opacity(s, p);
-				const auto [major_p, minor_p] = layout::get_vec_ptr(s.get_layout_policy());
+				const auto [major_p, minor_p] = layout::get_vec_ptr(s.get_direction());
 				auto src = s.content_src_pos_abs();
 
 				math::vec2 off{};
 				math::vec2 ext{};
-				off.*minor_p = s.separator_position_.temp * s.content_extent().*minor_p;
+				const float gap = s.get_pad() * s.get_scaling().*minor_p;
+				off.*minor_p = s.separator_position_.temp * std::fdim(s.content_extent().*minor_p,gap) + gap/2;
 				ext.*major_p = s.content_extent().*major_p;
 
 				src += off;
@@ -222,11 +224,11 @@ public:
 						});
 				}
 
-				ext.*minor_p -= s.get_pad() / 2.f;
+				ext.*minor_p -= gap / 2.f;
 				if(s.head().get_style())
 					s.head().draw_style({tags::from_vertex, s.content_src_pos_abs(), src + ext}, args.layer,
 					                    paneOpacity * s.drag_progress_ * 4.f);
-				src.*minor_p += s.get_pad() / 2.f;
+				src.*minor_p += gap / 2.f;
 				if(s.body().get_style())
 					s.body().draw_style({
 					                    tags::from_vertex, s.content_src_pos_abs() + s.content_extent(),
@@ -241,7 +243,7 @@ public:
 
 		if(hit){
 			style::cursor_style rst{style::cursor_type::none};
-			if(get_layout_policy() == layout::layout_policy::vert_major){
+			if(get_direction() == layout::direction::horizontal){
 				rst.push_dcor(style::cursor_decoration_type::to_left);
 				rst.push_dcor(style::cursor_decoration_type::to_right);
 			} else{

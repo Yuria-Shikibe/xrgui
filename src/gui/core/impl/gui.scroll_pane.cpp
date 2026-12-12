@@ -142,13 +142,17 @@ namespace mo_yanxi::gui{
 
 
 
-	void scroll_adaptor_base::draw_scroll_bar(fx::layer_param_pass_t param) const{
+	float scroll_adaptor_base::bar_draw_opacity(float inherited) const noexcept {
+		return inherited * get_local_draw_opacity() * math::interp::smooth(get_bar_opacity());
+	}
+
+	void scroll_adaptor_base::draw_scroll_bar(fx::layer_param_pass_t param, float inherited) const{
 		if(drawer){
 			style::draw_direct(drawer, style::typed_draw_param<scroll_adaptor_base>{
 				                   .param = draw_call_param{
 					                   .current_subject = this,
 					                   .draw_bound = content_bound_abs(),
-					                   .opacity_scl = get_bar_opacity() * get_local_draw_opacity()
+					                   .opacity_scl = bar_draw_opacity(inherited)
 				                   },
 				                   .immut_args = {
 					                   .layer = param
@@ -164,7 +168,7 @@ namespace mo_yanxi::gui{
 			return {
 					.current_subject = p.draw_bound.overlap_exclusive(bound) ? &s : nullptr,
 					.draw_bound = bound,
-					.opacity_scl = p.opacity_scl * s.get_local_draw_opacity() * math::interp::smooth(s.get_bar_opacity())
+					.opacity_scl = s.bar_draw_opacity(p.opacity_scl)
 				};
 		});
 

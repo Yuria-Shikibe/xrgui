@@ -27,7 +27,7 @@ struct align_config{
 	anchor_type follow{};
 	align::pos align{};
 	std::optional<math::vec2> pos{};
-	layout::optional_mastering_extent extent{layout::extent_by_external};
+	layout::constraints extent{};
 };
 
 export

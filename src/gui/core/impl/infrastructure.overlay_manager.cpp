@@ -9,30 +9,16 @@ namespace mo_yanxi::gui{
 math::vec2 overlay::get_overlay_extent(const math::vec2 scene_viewport_size) const{
 	using namespace layout;
 
-	auto ext = layout_config.extent;
-	if(ext.width.type == size_category::passive){
-		ext.width.value = scene_viewport_size.x * std::clamp(ext.width.value, 0.f, 1.f);
-		ext.width.type = size_category::mastering;
+	const auto& spec = layout_config.extent;
+	auto rst = spec.resolve({1,1}, {}, scene_viewport_size);
+	if(spec.width.pending() || spec.height.pending()){
+		constraints limits{
+			spec.width.pending() ? at_most(scene_viewport_size.x) : exact(rst.x),
+			spec.height.pending() ? at_most(scene_viewport_size.y) : exact(rst.y)};
+		rst = spec.resolve({1,1}, element->pre_acquire_size(limits).value_or(scene_viewport_size), scene_viewport_size);
 	}
-
-	if(ext.height.type == size_category::passive){
-		ext.height.value = scene_viewport_size.y * std::clamp(ext.height.value, 0.f, 1.f);
-		ext.height.type = size_category::mastering;
-	}
-
-	ext = ext.promote();
-	const optional_mastering_extent validSz = ext.potential_max_size();
-	element->restriction_extent = validSz;
-	math::vec2 rst;
-
-	if(ext.width.pending() || ext.height.pending()){
-		auto sz = element->pre_acquire_size(validSz);
-		rst = sz.value_or(scene_viewport_size);
-	}else{
-		rst = validSz.potential_extent();
-	}
-
-	element->set_prefer_extent(rst.inf_to0());
+	element->restriction_extent = rst;
+	element->assign_prefer_extent(rst.inf_to0());
 	return rst;
 }
 

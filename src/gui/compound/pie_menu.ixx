@@ -749,7 +749,7 @@ protected:
 		return false;
 	}
 
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override{
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
 		return layout_metrics_.extent.min(extent.potential_extent());
 	}
 
@@ -835,7 +835,7 @@ public:
 		});
 
 		for(const auto& element : exposed_children()){
-			element->record_draw_layer(call_stack_builder);
+			element->record_subtree(call_stack_builder);
 		}
 
 		call_stack_builder.push_call_leave();
@@ -853,8 +853,8 @@ inline auto show_pie_menu(
 	const math::vec2 extent = metrics.extent;
 	overlay_layout layout{
 		.extent = {
-			{layout::size_category::mastering, extent.x},
-			{layout::size_category::mastering, extent.y}
+			layout::fixed(extent.x),
+			layout::fixed(extent.y)
 		},
 		.align = align::pos::top_left,
 		.external_press_policy = overlay_external_press_policy::dismiss_and_intercept,

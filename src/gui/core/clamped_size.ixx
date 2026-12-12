@@ -89,7 +89,8 @@ export namespace mo_yanxi::gui{
 		constexpr bool set_minimum_size(extent_type sz) noexcept{
 			if(this->minimumSize != sz){
 				this->minimumSize = sz;
-				return util::try_modify(size, sz.max(size));
+				maximumSize.max(sz);
+				return true;
 			}
 			return false;
 		}
@@ -101,7 +102,8 @@ export namespace mo_yanxi::gui{
 		constexpr bool set_maximum_size(extent_type sz) noexcept{
 			if(this->maximumSize != sz){
 				this->maximumSize = sz;
-				return util::try_modify(size, sz.min(size));
+				minimumSize.min(sz);
+				return true;
 			}
 			return false;
 		}

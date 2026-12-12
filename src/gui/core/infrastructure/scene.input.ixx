@@ -308,6 +308,8 @@ public:
 		return focus_scroll_ != nullptr;
 	}
 
+	[[nodiscard]] bool has_key_focus() const noexcept { return focus_key_ != nullptr; }
+
 	[[nodiscard]] bool has_cursor_focus() const noexcept{
 		return focus_cursor_ != nullptr;
 	}

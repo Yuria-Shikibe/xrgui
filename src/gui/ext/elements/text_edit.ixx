@@ -69,7 +69,7 @@ protected:
 	typesetting::glyph_layout glyph_layout_{};
 	text_render_cache render_cache_{};
 
-	layout::expand_policy expand_policy_{};
+	layout::sizing sizing_{};
 	text_edit_change_type change_mark_{};
 	text_edit_view_type view_mode_{text_edit_view_type::fix};
 	bool is_idle_{true};
@@ -233,10 +233,10 @@ public:
 #pragma region TypeSetting_Settings
 	align::pos text_entire_align{align::pos::top_left};
 
-	[[nodiscard]] layout::expand_policy get_expand_policy() const noexcept{ return expand_policy_; }
+	[[nodiscard]] layout::sizing get_sizing() const noexcept{ return sizing_; }
 
-	void set_expand_policy(const layout::expand_policy expand_policy){
-		if(util::try_modify(expand_policy_, expand_policy)){
+	void set_sizing(const layout::sizing sizing){
+		if(util::try_modify(sizing_, sizing)){
 			notify_isolated_layout_changed();
 		}
 	}
@@ -436,7 +436,7 @@ protected:
 	}
 
 	bool resize_impl(const math::vec2 size) override;
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override;
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override;
 	text_layout_result layout_text(math::vec2 bound);
 
 	[[nodiscard]] math::vec2 get_glyph_draw_extent() const noexcept{

@@ -14,9 +14,9 @@ export
 struct click_collapser : collapser{
 private:
 	math::range get_rot_angle() const noexcept{
-		switch(get_layout_policy()){
+		switch(get_direction()){
 
-		case layout::layout_policy::vert_major:
+		case layout::direction::horizontal:
 			return {math::pi, 0};
 		default:
 			return {-math::pi_half, math::pi_half};
@@ -32,8 +32,8 @@ public:
 		return elem_cast<arrow_rotor, false>(head().head());
 	}
 
-	[[nodiscard]] click_collapser(scene& scene, elem* parent, const layout::directional_layout_specifier layout_policy)
-		: collapser(scene, parent, layout_policy){
+	[[nodiscard]] click_collapser(scene& scene, elem* parent, const layout::directional_layout_specifier direction)
+		: collapser(scene, parent, direction){
 		interactivity = interactivity_flag::children_only;
 		settings.expand_enter_spacing = 0;
 		settings.expand_exit_spacing = 0;
@@ -41,15 +41,15 @@ public:
 	}
 
 	[[nodiscard]] click_collapser(scene& scene, elem* parent)
-		: click_collapser(scene, parent, layout::directional_layout_specifier::fixed(layout::layout_policy::hori_major)){
+		: click_collapser(scene, parent, layout::directional_layout_specifier::fixed(layout::direction::vertical)){
 	}
 
 	template <elem_create_pacakge HeadPackage, elem_create_pacakge BodyPackage>
-	[[nodiscard]] click_collapser(scene& scene, elem* parent, const layout::directional_layout_specifier layout_policy,
+	[[nodiscard]] click_collapser(scene& scene, elem* parent, const layout::directional_layout_specifier direction,
 		HeadPackage&& hp, BodyPackage&& bp)
-		: click_collapser(scene, parent, layout_policy){
+		: click_collapser(scene, parent, direction){
 		this->create_head([&](head_body_no_invariant& hb){
-			hb.set_expand_policy(layout::expand_policy::passive);
+			hb.set_sizing(layout::sizing::assigned);
 			hb.interactivity = interactivity_flag::enabled;
 			hb.set_style(style::family_variant::base_only);
 
@@ -58,19 +58,19 @@ public:
 				a.set_style();
 			});
 
-			hb.set_head_size({layout::size_category::scaling});
+			hb.set_head_size(layout::aspect());
 
 			hb.create_body(std::forward<HeadPackage>(hp));
 
-		}, layout::transpose_layout(layout_policy));
+		}, layout::transpose_layout(direction));
 
 		this->create_body(std::forward<BodyPackage>(bp));
 	}
 
 	protected:
-	bool set_layout_policy_impl(const layout::layout_policy_setting setting) override{
-		if(collapser::set_layout_policy_impl(setting)){
-			head().propagate_layout_policy(layout::transpose_layout(get_layout_policy()));
+	bool set_direction_impl(const layout::direction_setting setting) override{
+		if(collapser::set_direction_impl(setting)){
+			head().propagate_direction(layout::transpose_layout(get_direction()));
 			return true;
 		}else{
 			return false;

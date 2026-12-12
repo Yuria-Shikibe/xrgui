@@ -45,18 +45,21 @@ struct hello_app : mo_yanxi::gui::cfg::default_application {
 private:
     int click_count_{};
     mo_yanxi::gui::label* counter_label_{};
+    mo_yanxi::gui::column* column_{};
+
+    void before_frame(std::chrono::duration<float>) override {
+        column_->resize(column_->parent()->content_extent());
+    }
 
     void build_gui(mo_yanxi::gui::scene& scene,
                    mo_yanxi::gui::loose_group& root) override {
         namespace gui = mo_yanxi::gui;
 
-        auto content = scene.create<gui::sequence>();
-        auto& column = static_cast<gui::sequence&>(root.insert(0, std::move(content)));
-
-        column.set_fill_parent({true, true});
-        column.set_layout_spec(gui::layout::layout_policy::hori_major);
-        column.set_self_border(gui::border_t{}.set(24));
+        auto& column = root.emplace<gui::column>(0);
+        column_ = &column;
+        column.set_sizing(gui::layout::sizing::assigned);
         column.set_style();
+        column.set_self_border(gui::border_t{}.set(24));
         column.template_cell.set_size(56);
         column.template_cell.set_pad({8.f, 8.f});
 
@@ -155,114 +158,27 @@ slider.cell().set_size(52);
 
 ## 4. 布局基础
 
-`layout_policy` 选择 major/minor 轴：
+父容器负责分配空间。``row`` 从左往右排，``column`` 从上往下排。两者都使用 ``sequence``。``loose_group`` 允许自由摆放，示例通过 ``before_frame`` 让最外层的列跟随窗口大小。
 
-| Policy | 含义 |
-|--------|------|
-| `layout::layout_policy::hori_major` | major 是 X。`sequence` 中每个子元素获得可用宽度，沿 Y 方向向下排列 |
-| `layout::layout_policy::vert_major` | major 是 Y。`sequence` 中每个子元素获得可用高度，沿 X 方向向右排列 |
-| `layout::layout_policy::none` | 不声明方向，由容器或父级映射处理 |
-
-Cell 尺寸类别：
-
-| 类别 | Builder | 含义 |
-|------|---------|------|
-| `mastering` | `set_size()` / `set_width()` / `set_height()` | 固定像素尺寸 |
-| `passive` | `set_passive()` / `set_width_passive()` | 按权重分享剩余空间 |
-| `pending` | `set_pending()` | 询问子元素内容尺寸 |
-| `scaling` | `set_from_ratio()` / `set_width_from_scale()` | 按另一轴比例计算 |
+单元格用 ``fixed(48)`` 表示固定长度，``content()`` 按内容测量，``relative(.5f)`` 取可用长度的一半，``aspect(1)`` 取另一轴的长度。``fill(2)`` 以权重 2 分剩余空间。内容允许收缩时写成 ``content().shrink()``。
 
 ## 5. 常用布局
 
-### sequence
+固定标题、可滚动的响应式内容和固定底栏可以共用一列。以下假设 ``page`` 已由父容器分配大小。
 
 ```cpp
-auto column = scene.create<gui::sequence>();
-auto& seq = static_cast<gui::sequence&>(root.insert(0, std::move(column)));
-
-seq.set_fill_parent({true, true});
-seq.set_layout_spec(gui::layout::layout_policy::hori_major);
-seq.set_expand_policy(gui::layout::expand_policy::passive);
-seq.template_cell.set_pad({8.f, 8.f});
-
-seq.emplace_back<gui::elem>().cell().set_size(48);
-seq.emplace_back<gui::elem>().cell().set_passive(1.f);
-seq.create_back([](gui::label& label) {
-    label.set_style();
-    label.set_text("content sized");
-}).cell().set_pending();
+page.set_gap(12);
+page.emplace_back<gui::label>().cell().set_size(48);
+auto body = page.emplace_back<gui::scroll_adaptor<gui::uniform_grid>>();
+body.cell().fill();
+auto& cards = body->get_item();
+cards.set_min_item_width(215);
+cards.set_item_height(46);
+cards.set_gap({8, 8});
+page.emplace_back<gui::row>().cell().set_size(40);
 ```
 
-### table
-
-```cpp
-auto table_ptr = scene.create<gui::table>();
-auto& table = static_cast<gui::table&>(root.insert(0, std::move(table_ptr)));
-
-table.set_expand_policy(gui::layout::expand_policy::prefer);
-table.template_cell.pad.set(8);
-
-table.create_back([](gui::label& label) {
-    label.set_style();
-    label.set_text("Name");
-}).cell().set_width(120);
-
-table.emplace_back<gui::text_edit_prov>().cell().set_pending_weight({false, true});
-table.end_line();
-```
-
-### scaling_stack
-
-`scaling_stack` 常用于全屏分层。每个 child 的 `region_scale` 是父内容区域的归一化矩形。
-
-```cpp
-auto stack_ptr = scene.create<gui::scaling_stack>();
-auto& stack = static_cast<gui::scaling_stack&>(root.insert(0, std::move(stack_ptr)));
-stack.set_fill_parent({true, true});
-
-stack.emplace_back<gui::elem>().cell().region_scale = {0.f, 0.f, 1.f, 1.f};
-
-auto panel = stack.emplace_back<gui::sequence>();
-panel.cell().region_scale = {0.f, 0.f, .35f, 1.f};
-panel.cell().region_align = gui::align::pos::left;
-```
-
-### head_body / split_pane / collapser
-
-```cpp
-auto page_ptr = scene.create<gui::head_body>(gui::layout::layout_policy::vert_major);
-auto& page = static_cast<gui::head_body&>(root.insert(0, std::move(page_ptr)));
-page.set_expand_policy(gui::layout::expand_policy::passive);
-page.set_head_size(48.f);
-page.set_pad(4.f);
-
-page.create_head([](gui::sequence& toolbar) {
-    toolbar.set_layout_spec(gui::layout::layout_policy::hori_major);
-    toolbar.template_cell.set_pad({4.f, 4.f});
-});
-
-page.create_body([](gui::scroll_pane& pane) {
-    pane.create([](gui::table& body) {
-        body.set_expand_policy(gui::layout::expand_policy::prefer);
-    });
-});
-```
-
-`split_pane` 和 `collapser` 都基于 head/body 结构。完整演示见 `src.examples/gui.examples.cpp` 中的 `"collapsers"`、`"drag/label"` 页面。
-
-### scroll_pane / scroll_adaptor
-
-```cpp
-auto pane = seq.emplace_back<gui::scroll_adaptor<gui::sequence>>();
-pane->set_overlay_bar(true);
-
-auto& content = pane->get_elem();
-content.set_layout_spec(gui::layout::layout_policy::hori_major);
-content.set_expand_policy(gui::layout::expand_policy::prefer);
-content.template_cell.set_pad({4.f, 4.f});
-```
-
-`scroll_pane` 是 `scroll_adaptor<elem_ptr>` 的别名；如果内容本身是一个具体布局容器，使用 `scroll_adaptor<sequence>`、`scroll_adaptor<table>` 等更方便。
+更多示例见 [布局速查](layout_doc.md)，包括换行、跨列、表单、锚点、共享尺寸和整棵子树缩放。
 
 ## 6. 常用控件
 

@@ -99,6 +99,7 @@ namespace mo_yanxi::gui::cfg::builtin{
 export
 struct example_scene : scene{
 	fx::scene_render_pass_config pass_config{};
+    bool single_target{}; // Draw layer zero last when composing into one color attachment.
 	draw_call_stack call_stack_regular_;
 	std::vector<draw_call_stack> call_stack_tooltip_;
 	std::vector<draw_call_stack> call_stack_overlay_;

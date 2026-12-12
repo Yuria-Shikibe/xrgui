@@ -15,17 +15,22 @@ struct hello_app : mo_yanxi::gui::cfg::default_application{
 private:
 	int click_count_{};
 	mo_yanxi::gui::label* counter_label_{};
+	mo_yanxi::gui::column* column_{};
+
+	void before_frame(std::chrono::duration<float>) override{
+		column_->resize(column_->parent()->content_extent());
+	}
 
 	void build_gui(mo_yanxi::gui::scene& scene, mo_yanxi::gui::loose_group& root) override{
 		namespace gui = mo_yanxi::gui;
 
-		auto content = scene.create<gui::sequence>();
-		auto& column = static_cast<gui::sequence&>(root.insert(0, std::move(content)));
+		auto content = scene.create<gui::column>();
+		auto& column = static_cast<gui::column&>(root.insert(0, std::move(content)));
 
-		column.set_fill_parent({true, true});
-		column.set_layout_spec(gui::layout::layout_policy::hori_major);
-		column.set_self_border(gui::border_t{}.set(24));
+		column_ = &column;
+		column.set_sizing(gui::layout::sizing::assigned);
 		column.set_style();
+		column.set_self_border(gui::border_t{}.set(24));
 		column.template_cell.set_size(56);
 		column.template_cell.set_pad({8.f, 8.f});
 

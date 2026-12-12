@@ -44,6 +44,9 @@ struct function_call_stack{
 	struct call_unit{
 		host_ptr_t host;
 		stack_op_t stack_op;
+		// During construction this links to the enclosing enter. At playback it
+		// points to the matching leave or the replace that starts a sibling.
+		std::uint32_t boundary{};
 
 		union{
 			call_fn_type fn;
@@ -76,76 +79,44 @@ public:
 		stack_argument_t* param_stack_pointer = arguments.data();
 		*param_stack_pointer = initial_param;
 
-		unsigned inactive_counter = 0;
-		if constexpr(is_stack_argument_bool_evaluatable){
-			if(!static_cast<bool>(initial_param)){
-				inactive_counter = 1;
-			}
+		if constexpr(is_stack_argument_bool_evaluatable) {
+			if(!static_cast<bool>(initial_param)) return;
 		}
 
-		for(auto&& call : calls){
-			switch(call.stack_op){
-			case stack_noop :{
-				if(inactive_counter == 0 && call.fn != nullptr){
-					call.fn(call.host, *param_stack_pointer, std::forward<Ts>(args)...);
-				}
+		for(std::size_t pc = 0; pc < calls.size(); ++pc) {
+			const auto& call = calls[pc];
+			switch(call.stack_op) {
+			case stack_noop:
+				if(call.fn) call.fn(call.host, *param_stack_pointer, std::forward<Ts>(args)...);
 				break;
-			}
-			case stack_enter :{
-				stack_argument_t rst;
-				if(inactive_counter == 0){
-					rst = call.fn_with_ret(call.host, *param_stack_pointer, std::forward<Ts>(args)...);
-				} else{
-					rst = *param_stack_pointer;
-				}
-
-				++param_stack_pointer;
-				*param_stack_pointer = rst;
-
-				if(inactive_counter == 0){
-					if constexpr(is_stack_argument_bool_evaluatable){
-						if(!static_cast<bool>(rst)) inactive_counter = 1;
-					}
-				} else{
-					inactive_counter++;
-				}
-				break;
-			}
-			case stack_leave :{
-				if(inactive_counter == 0 && call.fn != nullptr){
-					call.fn(call.host, *param_stack_pointer, std::forward<Ts>(args)...);
-				}
-
+			case stack_leave:
+				if(call.fn) call.fn(call.host, *param_stack_pointer, std::forward<Ts>(args)...);
 				--param_stack_pointer;
-
-				if(inactive_counter > 0) inactive_counter--;
 				break;
-			}
-			case stack_replace :{
-				if(inactive_counter > 0) inactive_counter--;
-
-				stack_argument_t rst;
-				const stack_argument_t& parent_arg = *(param_stack_pointer - 1);
-				if(inactive_counter == 0){
-					rst = call.fn_with_ret(call.host, parent_arg, std::forward<Ts>(args)...);
-				} else{
-					rst = parent_arg;
-				}
-
-				*param_stack_pointer = rst;
-
-				if(inactive_counter == 0){
-					if constexpr(is_stack_argument_bool_evaluatable){
-						if(!static_cast<bool>(rst)) inactive_counter = 1;
+			case stack_replace:
+				--param_stack_pointer;
+				[[fallthrough]];
+			case stack_enter: {
+				auto next = call.fn_with_ret(call.host, *param_stack_pointer, std::forward<Ts>(args)...);
+				if constexpr(is_stack_argument_bool_evaluatable) {
+					if(!static_cast<bool>(next)) {
+						assert(call.boundary > pc && call.boundary < calls.size());
+						pc = call.boundary;
+						if(calls[pc].stack_op == stack_replace) {
+							// replace first pops the rejected sibling's argument.
+							++param_stack_pointer;
+							--pc;
+						}
+						break;
 					}
-				} else{
-					inactive_counter++;
 				}
+				*++param_stack_pointer = std::move(next);
 				break;
 			}
-			default : std::unreachable();
+			default: std::unreachable();
 			}
 		}
+		assert(param_stack_pointer == arguments.data());
 	}
 
 public:
@@ -156,6 +127,12 @@ public:
 	private:
 		std::uint32_t current_build_depth{};
 		std::uint32_t max_build_depth{};
+		std::uint32_t open_scope{};
+
+		void close_scope(std::uint32_t boundary) noexcept {
+			assert(current_build_depth && open_scope < boundary);
+			open_scope = std::exchange(stack.calls[open_scope].boundary, boundary);
+		}
 
 		void ensure_argument_stack_size(std::uint32_t depth){
 			const auto required_size = static_cast<std::size_t>(depth) + 1;
@@ -187,14 +164,19 @@ public:
 			stack.arguments.clear();
 			current_build_depth = 0;
 			max_build_depth = 0;
+			open_scope = 0;
 		}
 
 		void push_call(call_unit call_unit){
+			if(stack.calls.size() >= std::numeric_limits<std::uint32_t>::max())
+				throw std::length_error{"Call stack instruction index overflow"};
+			const auto index = static_cast<std::uint32_t>(stack.calls.size());
 			// 自动窥孔优化：合并无作用的 leave 与接下来的 enter 为 replace
 			if(call_unit.stack_op == stack_enter && !stack.calls.empty()){
 				auto& last_call = stack.calls.back();
 				if(last_call.stack_op == stack_leave && last_call.fn == nullptr){
 					// 将上一个 leave 节点就地覆写为 replace
+					last_call.boundary = std::exchange(open_scope, index - 1);
 					last_call.stack_op = stack_replace;
 					last_call.host = call_unit.host;
 					last_call.fn_with_ret = call_unit.fn_with_ret;
@@ -215,7 +197,9 @@ public:
 				// assert(current_build_depth != 0);
 				this->ensure_argument_stack_size(current_build_depth);
 				break;
-			case stack_enter : current_build_depth++;
+			case stack_enter :
+				call_unit.boundary = std::exchange(open_scope, index);
+				current_build_depth++;
 				if(current_build_depth > max_build_depth){
 					max_build_depth = current_build_depth;
 					this->ensure_argument_stack_size(max_build_depth);
@@ -223,10 +207,12 @@ public:
 				break;
 			case stack_leave :
 				assert(current_build_depth != 0);
+				close_scope(index);
 				current_build_depth--;
 				break;
 			case stack_replace :
-				assert(current_build_depth != 0);
+				close_scope(index);
+				call_unit.boundary = std::exchange(open_scope, index);
 				break;
 			default : std::unreachable();
 			}

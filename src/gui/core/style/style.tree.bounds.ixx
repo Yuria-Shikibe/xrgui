@@ -62,6 +62,7 @@ enum class side_dir{
 
 export
 struct bounds_side_strip{
+	using fixed_inset = void;
 	side_dir side{};
 	float stroke{};
 
@@ -96,6 +97,7 @@ struct bounds_side_strip{
 	}
 
 	[[nodiscard]] style_tree_metrics scope_inset() const noexcept{
+		if(stroke <= 0.f) return {};
 		style_tree_metrics rst{};
 		switch(side){
 			using enum side_dir;
@@ -110,6 +112,7 @@ struct bounds_side_strip{
 
 export
 struct side_strip_inset{
+	using fixed_metrics = void;
 	side_dir side{};
 	float width{};
 
@@ -126,4 +129,11 @@ struct side_strip_inset{
 	}
 };
 
+}
+
+namespace mo_yanxi::gui::style {
+export template<bounds::side_dir Side, class C>
+[[nodiscard]] auto side_strip(float width, C&& child) {
+	return scope(bounds::bounds_side_strip{Side, width}, std::forward<C>(child));
+}
 }

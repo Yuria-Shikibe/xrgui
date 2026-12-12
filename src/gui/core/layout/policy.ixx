@@ -25,47 +25,15 @@ export inline bool is_size_pending(float size) noexcept{
 	return std::isinf(size);
 }
 
-//TODO make it hori/vert/nullopt?
-/**
- * @brief Direction used by layout containers to map major/minor axes.
- *
- * `hori_major` means the major axis is X and the minor axis is Y. A
- * `sequence` therefore gives each child the available width and stacks children
- * downward. `vert_major` swaps that mapping: the major axis is Y and children
- * advance left-to-right in `sequence`.
- */
-export enum class layout_policy : std::uint8_t{
-	/**
-	 * @brief No local layout direction. Containers may inherit or map the parent
-	 * policy through a `layout_specifier`.
-	 */
-	none,
-
-	/**
-	 * @brief Row-major layout policy: elements fill a row first, then advance downward.
-	 *
-	 * In sequence, each child occupies one row, so child order advances top-to-bottom.
-	 *
-	 * i.e. major: x direction; minor: y direction
-	 */
-	hori_major,
-
-	/**
-	 * @brief Column-major layout policy: elements fill a column first, then advance rightward.
-	 *
-	 * In sequence, each child occupies one column, so child order advances left-to-right.
-	 *
-	 * i.e. major: y direction; minor: x direction
-	 */
-	vert_major,
-};
+/// Main axis of a sequence, or the direction of successive cells in a table.
+export enum class direction : std::uint8_t { none, vertical, horizontal };
 
 export
 /**
  * @brief Packed mapping from a parent layout policy to a local policy.
  *
  * The packed byte stores a local `self` policy plus mappings for parent
- * `none`, `hori_major`, and `vert_major`. If `self()` is `none`, callers use
+ * `none`, `vertical`, and `horizontal`. If `self()` is `none`, callers use
  * `resolve(parent_policy)` to obtain the effective direction. This lets a
  * container inherit, fix, or transpose layout direction without storing a larger
  * strategy object.
@@ -74,12 +42,12 @@ struct layout_specifier{
 private:
 	std::uint8_t value_{};
 
-	[[nodiscard]] static constexpr std::uint8_t pack_policy(const layout_policy policy, const unsigned shift) noexcept{
+	[[nodiscard]] static constexpr std::uint8_t pack_policy(const direction policy, const unsigned shift) noexcept{
 		return std::to_underlying(policy) << shift;
 	}
 
-	[[nodiscard]] static constexpr layout_policy unpack_policy(const std::uint8_t value, const unsigned shift) noexcept{
-		return static_cast<layout_policy>((value >> shift) & 0b11u);
+	[[nodiscard]] static constexpr direction unpack_policy(const std::uint8_t value, const unsigned shift) noexcept{
+		return static_cast<direction>((value >> shift) & 0b11u);
 	}
 
 public:
@@ -90,74 +58,74 @@ public:
 	}
 
 	[[nodiscard]] constexpr layout_specifier(
-		const layout_policy self,
-		const layout_policy none_map,
-		const layout_policy hori_major_map,
-		const layout_policy vert_major_map
+		const direction self,
+		const direction none_map,
+		const direction vertical_map,
+		const direction horizontal_map
 	) noexcept
 		: value_(
 			pack_policy(self, 0)
 			| pack_policy(none_map, 2)
-			| pack_policy(hori_major_map, 4)
-			| pack_policy(vert_major_map, 6)
+			| pack_policy(vertical_map, 4)
+			| pack_policy(horizontal_map, 6)
 		){
 	}
 
-	[[nodiscard]] static constexpr layout_specifier fixed(const layout_policy policy) noexcept{
+	[[nodiscard]] static constexpr layout_specifier fixed(const direction policy) noexcept{
 		return {policy, policy, policy, policy};
 	}
 
-	[[nodiscard]] static constexpr layout_specifier identity(const layout_policy self = layout_policy::none) noexcept{
-		return {self, layout_policy::none, layout_policy::hori_major, layout_policy::vert_major};
+	[[nodiscard]] static constexpr layout_specifier identity(const direction self = direction::none) noexcept{
+		return {self, direction::none, direction::vertical, direction::horizontal};
 	}
 
-	[[nodiscard]] static constexpr layout_specifier transpose(const layout_policy self = layout_policy::none) noexcept{
-		return {self, layout_policy::none, layout_policy::vert_major, layout_policy::hori_major};
+	[[nodiscard]] static constexpr layout_specifier transpose(const direction self = direction::none) noexcept{
+		return {self, direction::none, direction::horizontal, direction::vertical};
 	}
 
 	[[nodiscard]] constexpr std::uint8_t packed_value() const noexcept{
 		return value_;
 	}
 
-	[[nodiscard]] constexpr layout_policy self() const noexcept{
+	[[nodiscard]] constexpr direction self() const noexcept{
 		return unpack_policy(value_, 0);
 	}
 
-	[[nodiscard]] constexpr layout_policy map_none() const noexcept{
+	[[nodiscard]] constexpr direction map_none() const noexcept{
 		return unpack_policy(value_, 2);
 	}
 
-	[[nodiscard]] constexpr layout_policy map_hori_major() const noexcept{
+	[[nodiscard]] constexpr direction map_vertical() const noexcept{
 		return unpack_policy(value_, 4);
 	}
 
-	[[nodiscard]] constexpr layout_policy map_vert_major() const noexcept{
+	[[nodiscard]] constexpr direction map_horizontal() const noexcept{
 		return unpack_policy(value_, 6);
 	}
 
-	[[nodiscard]] constexpr layout_policy map(const layout_policy input) const noexcept{
+	[[nodiscard]] constexpr direction map(const direction input) const noexcept{
 		switch(input){
-		case layout_policy::none : return map_none();
-		case layout_policy::hori_major : return map_hori_major();
-		case layout_policy::vert_major : return map_vert_major();
+		case direction::none : return map_none();
+		case direction::vertical : return map_vertical();
+		case direction::horizontal : return map_horizontal();
 		default : std::unreachable();
 		}
 	}
 
-	[[nodiscard]] constexpr layout_policy resolve(const layout_policy parent_policy) const noexcept{
+	[[nodiscard]] constexpr direction resolve(const direction parent_policy) const noexcept{
 		const auto local = self();
-		return local == layout_policy::none ? map(parent_policy) : local;
+		return local == direction::none ? map(parent_policy) : local;
 	}
 
-	[[nodiscard]] constexpr layout_specifier with_self(const layout_policy policy) const noexcept{
-		return {policy, map_none(), map_hori_major(), map_vert_major()};
+	[[nodiscard]] constexpr layout_specifier with_self(const direction policy) const noexcept{
+		return {policy, map_none(), map_vertical(), map_horizontal()};
 	}
 
 	[[nodiscard]] constexpr layout_specifier clear_self() const noexcept{
-		return with_self(layout_policy::none);
+		return with_self(direction::none);
 	}
 
-	[[nodiscard]] constexpr layout_specifier cache_from(const layout_policy parent_policy) const noexcept{
+	[[nodiscard]] constexpr layout_specifier cache_from(const direction parent_policy) const noexcept{
 		return with_self(map(parent_policy));
 	}
 
@@ -165,7 +133,7 @@ public:
 	[[nodiscard]] constexpr explicit(false) operator std::uint8_t() const noexcept{
 		return value_;
 	}
-	[[nodiscard]] constexpr explicit(false) operator layout_policy() const noexcept{
+	[[nodiscard]] constexpr explicit(false) operator direction() const noexcept{
 		return self();
 	}
 	};
@@ -175,19 +143,19 @@ export
  * @brief `layout_specifier` variant that always resolves to a directional policy.
  *
  * This is used by containers such as `sequence`, `table`, and `head_body` that
- * cannot lay out children with `layout_policy::none`. The local `self` may be
+ * cannot lay out children with `direction::none`. The local `self` may be
  * `none` to defer to a mapping, but every mapping must resolve to
- * `hori_major` or `vert_major`.
+ * `vertical` or `horizontal`.
  */
 struct directional_layout_specifier{
 private:
-	std::uint8_t value_{static_cast<std::uint8_t>(layout_specifier::fixed(layout_policy::hori_major))};
+	std::uint8_t value_{static_cast<std::uint8_t>(layout_specifier::fixed(direction::vertical))};
 
-	[[nodiscard]] static constexpr bool is_directional_policy(const layout_policy value) noexcept{
-		return value == layout_policy::hori_major || value == layout_policy::vert_major;
+	[[nodiscard]] static constexpr bool is_directional_policy(const direction value) noexcept{
+		return value == direction::vertical || value == direction::horizontal;
 	}
 
-	[[nodiscard]] static layout_policy require_directional_policy(const layout_policy value, const char* msg){
+	[[nodiscard]] static direction require_directional_policy(const direction value, const char* msg){
 		if(!is_directional_policy(value)){
 			throw illegal_layout{msg};
 		}
@@ -197,9 +165,9 @@ private:
 public:
 	[[nodiscard]] constexpr directional_layout_specifier() noexcept = default;
 
-	[[nodiscard]] directional_layout_specifier(const layout_policy value)
+	[[nodiscard]] directional_layout_specifier(const direction value)
 		: value_(static_cast<std::uint8_t>(layout_specifier::fixed(
-			require_directional_policy(value, "directional_layout_policy only accepts horizontal/vertical major fixed values")
+			require_directional_policy(value, "directional_layout_specifier only accepts horizontal/vertical fixed values")
 		))){
 	}
 
@@ -207,38 +175,38 @@ public:
 		: directional_layout_specifier{
 			specifier.self(),
 			specifier.map_none(),
-			specifier.map_hori_major(),
-			specifier.map_vert_major()
+			specifier.map_vertical(),
+			specifier.map_horizontal()
 		}{
 	}
 
 	[[nodiscard]] directional_layout_specifier(
-		const layout_policy self,
-		const layout_policy none_map,
-		const layout_policy hori_major_map,
-		const layout_policy vert_major_map
+		const direction self,
+		const direction none_map,
+		const direction vertical_map,
+		const direction horizontal_map
 	)
 		: value_(static_cast<std::uint8_t>(layout_specifier{
 			self,
-			require_directional_policy(none_map, "directional_layout_policy requires none mapping to be directional"),
-			require_directional_policy(hori_major_map, "directional_layout_policy requires horizontal mapping to be directional"),
-			require_directional_policy(vert_major_map, "directional_layout_policy requires vertical mapping to be directional")
+			require_directional_policy(none_map, "directional_layout_specifier requires none mapping to be directional"),
+			require_directional_policy(vertical_map, "directional_layout_specifier requires vertical mapping to be directional"),
+			require_directional_policy(horizontal_map, "directional_layout_specifier requires horizontal mapping to be directional")
 		})){
-		if(self != layout_policy::none && !is_directional_policy(self)){
-			throw illegal_layout{"directional_layout_policy self value must be none/hori_major/vert_major"};
+		if(self != direction::none && !is_directional_policy(self)){
+			throw illegal_layout{"directional_layout_specifier self value must be none/vertical/horizontal"};
 		}
 	}
 
-	[[nodiscard]] static directional_layout_specifier fixed(const layout_policy value){
+	[[nodiscard]] static directional_layout_specifier fixed(const direction value){
 		return directional_layout_specifier{value};
 	}
 
-	[[nodiscard]] static directional_layout_specifier identity(const layout_policy self = layout_policy::none){
-		return {self, layout_policy::hori_major, layout_policy::hori_major, layout_policy::vert_major};
+	[[nodiscard]] static directional_layout_specifier identity(const direction self = direction::none){
+		return {self, direction::vertical, direction::vertical, direction::horizontal};
 	}
 
-	[[nodiscard]] static directional_layout_specifier transpose(const layout_policy self = layout_policy::none){
-		return {self, layout_policy::hori_major, layout_policy::vert_major, layout_policy::hori_major};
+	[[nodiscard]] static directional_layout_specifier transpose(const direction self = direction::none){
+		return {self, direction::vertical, direction::horizontal, direction::vertical};
 	}
 
 	[[nodiscard]] constexpr std::uint8_t packed_value() const noexcept{
@@ -249,49 +217,49 @@ public:
 		return layout_specifier{value_};
 	}
 
-	[[nodiscard]] constexpr layout_policy self() const noexcept{
+	[[nodiscard]] constexpr direction self() const noexcept{
 		return specifier().self();
 	}
 
-	[[nodiscard]] constexpr layout_policy map_none() const noexcept{
+	[[nodiscard]] constexpr direction map_none() const noexcept{
 		return specifier().map_none();
 	}
 
-	[[nodiscard]] constexpr layout_policy map_hori_major() const noexcept{
-		return specifier().map_hori_major();
+	[[nodiscard]] constexpr direction map_vertical() const noexcept{
+		return specifier().map_vertical();
 	}
 
-	[[nodiscard]] constexpr layout_policy map_vert_major() const noexcept{
-		return specifier().map_vert_major();
+	[[nodiscard]] constexpr direction map_horizontal() const noexcept{
+		return specifier().map_horizontal();
 	}
 
-	[[nodiscard]] constexpr layout_policy value() const noexcept{
+	[[nodiscard]] constexpr direction value() const noexcept{
 		return self();
 	}
 
-	[[nodiscard]] constexpr layout_policy map(const layout_policy input) const noexcept{
+	[[nodiscard]] constexpr direction map(const direction input) const noexcept{
 		return specifier().map(input);
 	}
 
-	[[nodiscard]] constexpr layout_policy resolve(const layout_policy parent_policy) const noexcept{
+	[[nodiscard]] constexpr direction resolve(const direction parent_policy) const noexcept{
 		return specifier().resolve(parent_policy);
 	}
 
-	[[nodiscard]] directional_layout_specifier with_self(const layout_policy policy) const{
+	[[nodiscard]] directional_layout_specifier with_self(const direction policy) const{
 		return {
-			require_directional_policy(policy, "directional_layout_policy cached self must be directional"),
+			require_directional_policy(policy, "directional_layout_specifier cached self must be directional"),
 			map_none(),
-			map_hori_major(),
-			map_vert_major()
+			map_vertical(),
+			map_horizontal()
 		};
 	}
 
-	[[nodiscard]] directional_layout_specifier cache_from(const layout_policy parent_policy) const{
+	[[nodiscard]] directional_layout_specifier cache_from(const direction parent_policy) const{
 		return with_self(map(parent_policy));
 	}
 
 	[[nodiscard]] constexpr friend bool operator==(const directional_layout_specifier&, const directional_layout_specifier&) noexcept = default;
-	[[nodiscard]] constexpr explicit(false) operator layout_policy() const noexcept{
+	[[nodiscard]] constexpr explicit(false) operator direction() const noexcept{
 		return self();
 	}
 	[[nodiscard]] constexpr explicit(false) operator layout_specifier() const noexcept{
@@ -303,28 +271,28 @@ export
 /**
  * @brief Small tag-union accepted by `elem::set_layout_spec()`.
  *
- * It stores either a raw `layout_policy` or a packed `layout_specifier` /
+ * It stores either a raw `direction` or a packed `layout_specifier` /
  * `directional_layout_specifier`. Element implementations inspect the tag in
- * `set_layout_policy_impl()` to decide whether to use a fixed policy or cache a
+ * `set_direction_impl()` to decide whether to use a fixed policy or cache a
  * resolved mapping from the current parent policy.
  */
-class layout_policy_setting{
+class direction_setting{
 private:
 	std::uint8_t value_{};
 
 public:
-	[[nodiscard]] constexpr layout_policy_setting() noexcept = default;
+	[[nodiscard]] constexpr direction_setting() noexcept = default;
 
-	[[nodiscard]] constexpr layout_policy_setting(const layout_policy policy) noexcept
+	[[nodiscard]] constexpr direction_setting(const direction policy) noexcept
 		: value_(std::to_underlying(policy)){
 	}
 
-	[[nodiscard]] constexpr layout_policy_setting(const layout_specifier specifier) noexcept
+	[[nodiscard]] constexpr direction_setting(const layout_specifier specifier) noexcept
 		: value_(static_cast<std::uint8_t>((specifier.packed_value() & 0b11111100u) | 0b11u)){
 	}
 
-	[[nodiscard]] constexpr layout_policy_setting(const directional_layout_specifier specifier) noexcept
-		: layout_policy_setting(static_cast<layout_specifier>(specifier)){
+	[[nodiscard]] constexpr direction_setting(const directional_layout_specifier specifier) noexcept
+		: direction_setting(static_cast<layout_specifier>(specifier)){
 	}
 
 	[[nodiscard]] constexpr bool is_specifier() const noexcept{
@@ -335,8 +303,8 @@ public:
 		return !is_specifier();
 	}
 
-	[[nodiscard]] constexpr layout_policy as_policy() const noexcept{
-		return static_cast<layout_policy>(value_ & 0b11u);
+	[[nodiscard]] constexpr direction as_policy() const noexcept{
+		return static_cast<direction>(value_ & 0b11u);
 	}
 
 	[[nodiscard]] constexpr layout_specifier as_specifier() const noexcept{
@@ -345,11 +313,11 @@ public:
 };
 
 export
-constexpr layout_policy transpose_layout(layout_policy policy) noexcept{
+constexpr direction transpose_layout(direction policy) noexcept{
 	switch(policy){
-	case layout_policy::none : return layout_policy::none;
-	case layout_policy::hori_major : return layout_policy::vert_major;
-	case layout_policy::vert_major : return layout_policy::hori_major;
+	case direction::none : return direction::none;
+	case direction::vertical : return direction::horizontal;
+	case direction::horizontal : return direction::vertical;
 	default : std::unreachable();
 	}
 }
@@ -359,8 +327,8 @@ constexpr layout_specifier transpose_layout(layout_specifier policy) noexcept{
 	return {
 		transpose_layout(policy.self()),
 		transpose_layout(policy.map_none()),
-		transpose_layout(policy.map_hori_major()),
-		transpose_layout(policy.map_vert_major())
+		transpose_layout(policy.map_vertical()),
+		transpose_layout(policy.map_horizontal())
 	};
 }
 
@@ -369,417 +337,228 @@ constexpr directional_layout_specifier transpose_layout(directional_layout_speci
 	return {
 		transpose_layout(policy.self()),
 		transpose_layout(policy.map_none()),
-		transpose_layout(policy.map_hori_major()),
-		transpose_layout(policy.map_vert_major())
+		transpose_layout(policy.map_vertical()),
+		transpose_layout(policy.map_horizontal())
 	};
 }
 
 /**
  * @brief How a container reports or constrains its own size from child layout.
  */
-export enum class expand_policy{
+export enum class sizing{
 	/**
 	 * @brief Resolve the container from children when possible.
 	 */
-	resize_to_fit,
+	intrinsic,
 
 	/**
 	 * @brief Keep the container bounded by its current/restricted size.
 	 */
-	passive,
+	assigned,
 
 	/**
-	 * @brief Like `resize_to_fit`, but never smaller than the element's preferred extent.
+	 * @brief Like `intrinsic`, but never smaller than the element's preferred extent.
 	 */
 	prefer,
 };
 
-/**
- * @brief Size declaration category used by cells and split containers.
- */
-export enum class size_category{
-	/**
-	 * @brief Share remaining space by weight.
-	 */
-	passive,
+export {
+enum class size_source : std::uint8_t { fixed, content, relative, aspect };
+enum class justify : std::uint8_t { start, center, end, space_between, space_around, space_evenly };
+enum class item_align : std::uint8_t { stretch, start, center, end };
+enum class fit_mode : std::uint8_t { none, contain, cover, scale_down };
 
-	/**
-	 * @brief Compute this axis from the other axis by ratio.
-	 */
-	scaling,
+struct axis_size {
+	size_source source{size_source::fixed};
+	float value{};
+	float growth{};
+	float contraction{};
 
-	/**
-	 * @brief Fixed pixel value before element scaling/clamping.
-	 */
-	mastering,
-
-	/**
-	 * @brief Ask the child for its content size through `pre_acquire_size()`.
-	 */
-	pending,
-};
-
-/**
- * @brief One-axis declared size.
- *
- * `value` is interpreted as a pixel size for `mastering`, a weight for
- * `passive` and `pending`, and a ratio for `scaling`.
- */
-export struct stated_size{
-	size_category type{size_category::passive};
-	float value{1.};
-
-	constexpr friend bool operator==(const stated_size& lhs, const stated_size& rhs) noexcept = default;
-
-	[[nodiscard]] constexpr bool mastering() const noexcept{
-		return type == size_category::mastering;
+	constexpr axis_size grow(float weight = 1) const noexcept {
+		auto s = *this;
+		s.growth = std::max(0.f, weight);
+		return s;
 	}
-
-	[[nodiscard]] constexpr float master_or(const float v) const noexcept{
-		return type == size_category::mastering ? value : v;
+	constexpr axis_size shrink(float weight = 1) const noexcept {
+		auto s = *this;
+		s.contraction = std::max(0.f, weight);
+		return s;
 	}
+	constexpr bool pending() const noexcept { return source == size_source::content; }
+	constexpr bool operator==(const axis_size&) const noexcept = default;
 
-	[[nodiscard]] constexpr bool pending() const noexcept{
-		return type == size_category::pending;
-	}
-
-	constexpr explicit(false) operator float() const noexcept{
-		return mastering() ? value : 0.0f;
-	}
-
-	[[nodiscard]] constexpr stated_size decay() const noexcept{
-		switch(type){
-		case size_category::scaling :[[fallthrough]];
-		case size_category::pending : return {size_category::passive, value};
-		default : return *this;
+	float resolve(float scale, float natural, float available, float other) const noexcept {
+		switch(source){
+		case size_source::fixed: return value * scale;
+		case size_source::content: return natural;
+		case size_source::relative: return std::isfinite(available) ? available * value : natural;
+		case size_source::aspect: return std::isfinite(other) ? other * value : natural;
 		}
-	}
-
-	constexpr void try_promote_by(float mastering_size) noexcept{
-		if(mastering()){
-			value = std::max(mastering_size, value);
-		} else{
-			type = size_category::mastering;
-			value = mastering_size;
-		}
-	}
-
-	constexpr void try_promote_by(const stated_size o) noexcept{
-		switch(o.type){
-		case size_category::mastering : if(mastering()){
-				value = std::max(value, o.value);
-			} else{
-				*this = o;
-			}
-			return;
-		case size_category::scaling : if(type == size_category::scaling){
-				value = std::max(value, o.value);
-			} else if(type == size_category::passive){
-				*this = o;
-			}
-			return;
-		case size_category::pending : if(type == size_category::pending){
-				value = std::max(value, o.value);
-			} else if(type == size_category::passive){
-				type = size_category::pending;
-				value = std::max(value, o.value);
-			}
-			return;
-		case size_category::passive : if(type == size_category::passive){
-				value = std::max(value, o.value);
-			}
-			return;
-		default : std::unreachable();
-		}
+		std::unreachable();
 	}
 };
 
-/**
- * @brief Two-axis size declaration used by table cells and head/body slots.
- */
-export struct stated_extent{
-	stated_size width{size_category::passive, 1};
-	stated_size height{size_category::passive, 1};
+constexpr axis_size fixed(float n) noexcept { return {size_source::fixed, n}; }
+constexpr axis_size content() noexcept { return {size_source::content}; }
+constexpr axis_size relative(float n) noexcept { return {size_source::relative, n}; }
+constexpr axis_size aspect(float n = 1) noexcept { return {size_source::aspect, n}; }
+constexpr axis_size fill(float weight = 1) noexcept { return fixed(0).grow(weight); }
 
-	[[nodiscard]] constexpr stated_extent() noexcept = default;
+struct extent_spec {
+	axis_size width{fill()};
+	axis_size height{fill()};
 
-	[[nodiscard]] constexpr stated_extent(const stated_size width, const stated_size height) noexcept
-		: width(width),
-		  height(height){
-	}
-
-	[[nodiscard]] constexpr stated_extent(const float width, const float height) noexcept
-		: width(math::isinf(width) ? size_category::pending : size_category::mastering, width),
-		  height(math::isinf(height) ? size_category::pending : size_category::mastering, height){
-	}
-
-	constexpr void try_add(math::vec2 extent) noexcept{
-		if(width.mastering()) width.value += extent.x;
-		if(height.mastering()) height.value += extent.y;
-	}
-
-	constexpr friend bool operator==(const stated_extent& lhs, const stated_extent& rhs) noexcept = delete;
-
-	[[nodiscard]] constexpr bool fully_pending() const noexcept{
-		return width.type == size_category::pending && height.type == size_category::pending;
-	}
-
-	constexpr void collapse(const math::vec2 size) noexcept{
-		if(!width.pending()) width = {size_category::mastering, size.x};
-		if(!height.pending()) height = {size_category::mastering, size.y};
-	}
-
-	[[nodiscard]] constexpr bool mastering() const noexcept{
-		if(width.mastering()){
-			return height.mastering() || height.type == size_category::scaling;
-		}
-
-		if(height.mastering()){
-			return width.type == size_category::scaling;
-		}
-
-		return false;
-	}
-
-	[[nodiscard]] constexpr stated_extent promote() const noexcept{
-		if(width.mastering() && height.type == size_category::scaling){
-			return {width, {size_category::mastering, width.value * height.value}};
-		}
-		if(height.mastering() && width.type == size_category::scaling){
-			return {{size_category::mastering, width.value * height.value}, height};
-		}
-		return *this;
-	}
-
-	constexpr void try_scl(math::vec2 scl) noexcept{
-		if(width.mastering()){
-			width.value *= scl.x;
-		}
-		if(height.mastering()){
-			height.value *= scl.y;
-		}
-	}
-
-	[[nodiscard]] math::vec2 potential_max_size() const noexcept{
-		math::vec2 rst{width, height};
-		if(width.pending()) rst.x = pending_size;
-		if(height.pending()) rst.y = pending_size;
-		return rst;
+	math::vec2 resolve(math::vec2 scale, math::vec2 natural, math::vec2 available) const {
+		if(width.source == size_source::aspect && height.source == size_source::aspect)
+			throw illegal_layout{"Both dimensions depend on each other"};
+		auto w = width.resolve(scale.x, natural.x, available.x, pending_size);
+		auto h = height.resolve(scale.y, natural.y, available.y, w);
+		if(width.source == size_source::aspect) w = h * width.value;
+		return {w, h};
 	}
 };
 
-export constexpr stated_extent extent_by_external{{size_category::pending}, {size_category::pending}};
+struct axis_constraint {
+	float min{}, max{pending_size};
+	constexpr bool tight() const noexcept { return min == max; }
+	constexpr float clamp(float n) const noexcept { return std::clamp(n, min, max); }
+	constexpr bool operator==(const axis_constraint&) const noexcept = default;
+};
+constexpr axis_constraint range(float lo, float hi) noexcept { return {lo, std::max(lo, hi)}; }
+constexpr axis_constraint exact(float n) noexcept { return {n, n}; }
+constexpr axis_constraint at_most(float n) noexcept { return {0, n}; }
+constexpr axis_constraint at_least(float n) noexcept { return {n, pending_size}; }
+constexpr axis_constraint unbounded() noexcept { return {}; }
 
-/**
- * @brief Runtime size constraint where each axis is finite or pending.
- *
- * A finite axis means the parent has granted a concrete maximum/content extent.
- * `pending_size` means the axis is unresolved and the element may determine it
- * from content. Layout code passes this to `pre_acquire_size()` and stores it on
- * `elem::restriction_extent`.
- */
-export struct optional_mastering_extent{
-private:
-	float width_{};
-	float height_{};
+struct constraints {
+	axis_constraint x{}, y{};
+	constexpr constraints() noexcept = default;
+	constexpr constraints(axis_constraint w, axis_constraint h) noexcept : x(w), y(h) {}
+	constexpr constraints(float w, float h) noexcept { set_width(w); set_height(h); }
+	constexpr constraints(math::vec2 v) noexcept : constraints(v.x, v.y) {}
 
-public:
-	[[nodiscard]] constexpr optional_mastering_extent() noexcept = default;
-
-	[[nodiscard]] constexpr optional_mastering_extent(const float x, const float y) noexcept
-		: width_(x),
-		  height_(y){
+	constexpr bool operator==(const constraints&) const noexcept = default;
+	constexpr bool width_pending() const noexcept { return !x.tight(); }
+	constexpr bool height_pending() const noexcept { return !y.tight(); }
+	constexpr bool tight() const noexcept { return x.tight() && y.tight(); }
+	constexpr math::bool2 get_pending() const noexcept { return {!x.tight(), !y.tight()}; }
+	constexpr math::vec2 potential_extent() const noexcept { return {x.max,y.max}; }
+	constexpr float potential_width() const noexcept { return x.max; }
+	constexpr float potential_height() const noexcept { return y.max; }
+	constexpr math::vec2 clamp(math::vec2 n) const noexcept { return {x.clamp(n.x), y.clamp(n.y)}; }
+	constexpr void set_width(float n) noexcept { x = math::isinf(n) ? unbounded() : exact(n); }
+	constexpr void set_height(float n) noexcept { y = math::isinf(n) ? unbounded() : exact(n); }
+	constexpr void set_width_pending() noexcept { x = {}; }
+	constexpr void set_height_pending() noexcept { y = {}; }
+	constexpr void set_cross(direction p, float n) noexcept {
+		if(p == direction::vertical) set_width(n);
+		if(p == direction::horizontal) set_height(n);
 	}
-
-	[[nodiscard]] constexpr explicit(false) optional_mastering_extent(const math::vec2 vec2) noexcept
-		: width_(vec2.x),
-		  height_(vec2.y){
-	}
-
-	[[nodiscard]] constexpr explicit(false) optional_mastering_extent(const stated_extent vec2) noexcept
-		: width_(
-			  vec2.width.pending()
-				  ? pending_size
-				  : vec2.width.mastering()
-				  ? vec2.width.value
-				  : std::numeric_limits<float>::signaling_NaN()),
-		  height_(vec2.height.pending()
-			          ? pending_size
-			          : vec2.height.mastering()
-			          ? vec2.height.value
-			          : std::numeric_limits<float>::signaling_NaN()){
-	}
-
-
-	[[nodiscard]] constexpr bool fully_dependent() const noexcept{
-		return math::isinf(width_) && math::isinf(height_);
-	}
-
-	[[nodiscard]] constexpr bool fully_mastering() const noexcept{
-		return !math::isinf(width_) && !math::isinf(height_);
-	}
-
-	[[nodiscard]] constexpr math::bool2 get_pending() const noexcept{
-		return {math::isinf(width_), math::isinf(height_)};
-	}
-
-	[[nodiscard]] constexpr math::bool2 get_mastering() const noexcept{
-		return {!math::isinf(width_), !math::isinf(height_)};
-	}
-
-	[[nodiscard]] constexpr bool width_pending() const noexcept{
-		return math::isinf(width_);
-	}
-
-	[[nodiscard]] constexpr bool height_pending() const noexcept{
-		return math::isinf(height_);
-	}
-
-	[[nodiscard]] constexpr bool width_mastering() const noexcept{
-		return !math::isinf(width_);
-	}
-
-	[[nodiscard]] constexpr bool height_mastering() const noexcept{
-		return !math::isinf(height_);
-	}
-
-	[[nodiscard]] constexpr math::vec2 potential_extent() const noexcept{
-		return {width_, height_};
-	}
-
-	[[nodiscard]] constexpr float potential_width() const noexcept{
-		return width_;
-	}
-
-	[[nodiscard]] constexpr float potential_height() const noexcept{
-		return height_;
-	}
-
-	constexpr void set_width(const float width) noexcept{
-		this->width_ = width;
-	}
-
-	constexpr void set_height(const float height) noexcept{
-		this->height_ = height;
-	}
-
-	constexpr void set_width_pending() noexcept{
-		width_ = pending_size;
-	}
-
-	constexpr void set_height_pending() noexcept{
-		height_ = pending_size;
-	}
-
-	constexpr void set_minor_pending(layout_policy policy) noexcept{
-		switch(policy){
-		case layout_policy::none : return;
-		case layout_policy::hori_major : set_height_pending();
-			return;
-		case layout_policy::vert_major : set_width_pending();
-			return;
-		default : std::unreachable();
-		}
-	}
-
-	constexpr void set_major_pending(layout_policy policy) noexcept{
-		switch(policy){
-		case layout_policy::none : return;
-		case layout_policy::hori_major : set_width_pending();
-			return;
-		case layout_policy::vert_major : set_height_pending();
-			return;
-		default : std::unreachable();
-		}
-	}
-
-	constexpr void set_major(layout_policy policy, float v) noexcept{
-		switch(policy){
-		case layout_policy::none : return;
-		case layout_policy::hori_major : set_width(v);
-			return;
-		case layout_policy::vert_major : set_height(v);
-			return;
-		default : std::unreachable();
-		}
-	}
-
-	constexpr void set_minor(layout_policy policy, float v) noexcept{
-		switch(policy){
-		case layout_policy::none : return;
-		case layout_policy::hori_major : set_height(v);
-			return;
-		case layout_policy::vert_major : set_width(v);
-			return;
-		default : std::unreachable();
-		}
-	}
-
-	constexpr void collapse(const math::vec2 size) noexcept{
-		auto [dx, dy] = get_pending();
-		if(!dx) width_ = size.x;
-		if(!dy) height_ = size.y;
-	}
-
-	constexpr void apply(const math::vec2 size) noexcept{
-		auto [dx, dy] = get_pending();
-		if(dx) width_ = size.x;
-		if(dy) height_ = size.y;
-	}
-
-	constexpr void collapse_min(const math::vec2 size) noexcept{
-		auto [dx, dy] = get_pending();
-		if(!dx) width_ = math::min(size.x, width_);
-		if(!dy) height_ = math::min(size.y, height_);
+	constexpr void set_main(direction p, float n) noexcept { set_cross(transpose_layout(p), n); }
+	constexpr void apply(math::vec2 n) noexcept {
+		if(width_pending()) set_width(x.clamp(n.x));
+		if(height_pending()) set_height(y.clamp(n.y));
 	}
 };
 
+// A slot is deliberately independent of elem. Bounds apply before distributing
+// remaining space, so an item at a limit cannot consume another item's share.
+struct allocation_item {
+	float basis{};
+	axis_constraint bounds{};
+	float grow{}, shrink{};
+	float length{};
 
+	constexpr float natural() const noexcept { return bounds.clamp(basis); }
+	constexpr float minimum() const noexcept { return shrink > 0 ? bounds.min : natural(); }
+};
+
+struct allocation_result {
+	float used{}, spare{}, overflow{};
+};
+
+inline allocation_result allocate(std::span<allocation_item> items, float available) {
+	float natural{};
+	for(auto& a : items) natural += a.length = a.natural();
+	if(!std::isfinite(available)) return {natural};
+	const bool growing = available > natural;
+	auto weight = [growing](const allocation_item& a) { return growing ? a.grow : a.shrink; };
+	float total{}, base{};
+	for(auto& a : items){
+		total += weight(a);
+		base += weight(a) > 0 ? a.basis : a.length;
+	}
+	auto place = [&](float delta){
+		float used{};
+		for(auto& a : items) used += a.length = a.bounds.clamp(a.basis + delta * weight(a));
+		return used;
+	};
+	float used = natural;
+	if(total > 0 && available != natural){
+		float delta = (available - base) / total;
+		used = place(delta);
+		// Piecewise linear projection. Recompute the slope only when a bound
+		// changes the unconstrained solution. Each pass freezes at least one item.
+		if(std::abs(used - available) > .001f){
+			float lo = -pending_size, hi = pending_size;
+			for(std::size_t i=0; i<=items.size(); ++i){
+				if(used < available) lo = delta;
+				else hi = delta;
+				float fixed_sum{}, slope{};
+				for(const auto& a : items){
+					const float w = weight(a);
+					if(w == 0 || a.basis + hi*w <= a.bounds.min || a.basis + lo*w >= a.bounds.max)
+						fixed_sum += a.length;
+					else {
+						slope += w;
+						fixed_sum += a.basis;
+					}
+				}
+				if(slope == 0) break;
+				const float next = (available - fixed_sum) / slope;
+				if(next == delta) break;
+				delta = next;
+				used = place(delta);
+				if(std::abs(used - available) <= .001f) break;
+			}
+		}
+	}
+	return {used, std::fdim(available, used), std::fdim(used, available)};
+}
+
+struct distribution { float offset{}, gap{}; };
+inline distribution distribute(justify mode, float spare, std::size_t count) noexcept {
+	if(count == 0 || spare <= 0) return {};
+	const float n = static_cast<float>(count);
+	switch(mode){
+	case justify::start: return {};
+	case justify::end: return {spare};
+	case justify::center: return {spare/2};
+	case justify::space_between: return {0, count > 1 ? spare/(n-1) : 0};
+	case justify::space_around: return {spare/(2*n), spare/n};
+	case justify::space_evenly: return {spare/(n+1), spare/(n+1)};
+	}
+	std::unreachable();
+}
+
+inline float fit_scale(fit_mode mode, math::vec2 natural, math::vec2 box) noexcept {
+	if(mode == fit_mode::none || natural.x <= 0 || natural.y <= 0) return 1;
+	const float x = box.x/natural.x, y = box.y/natural.y;
+	const float k = mode == fit_mode::cover ? std::max(x,y) : std::min(x,y);
+	return mode == fit_mode::scale_down ? std::min(1.f,k) : k;
+}
+}
 
 export{
-	[[nodiscard]] constexpr std::array<float align::spacing::*, 4> get_pad_ptr(layout_policy policy) noexcept{
-		if(policy == layout_policy::vert_major){
-			return {
-					&align::spacing::top,
-					&align::spacing::bottom,
-
-					&align::spacing::left,
-					&align::spacing::right,
-				};
-		} else{
-			return {
-					&align::spacing::left,
-					&align::spacing::right,
-
-					&align::spacing::top,
-					&align::spacing::bottom,
-				};
-		}
-	}
-
 	template <typename T>
 	struct paired_target{
-		T major;
-		T minor;
+		T cross;
+		T main;
 	};
 
-	[[nodiscard]] constexpr paired_target<stated_size stated_extent::*> get_extent_ptr(layout_policy policy) noexcept{
-		if(policy == layout_policy::vert_major){
-			return {
-					&stated_extent::height,
-					&stated_extent::width,
-				};
-		} else{
-			return {
-					&stated_extent::width,
-					&stated_extent::height
-				};
-		}
-	}
-
 	template <typename T = float>
-	[[nodiscard]] constexpr auto get_vec_ptr(layout_policy policy) noexcept{
-		if(policy == layout_policy::vert_major){
+	[[nodiscard]] constexpr auto get_vec_ptr(direction policy) noexcept{
+		if(policy == direction::horizontal){
 			return paired_target{
 					&math::vector2<T>::y,
 					&math::vector2<T>::x,
@@ -792,38 +571,14 @@ export{
 		}
 	}
 
-
-	inline paired_target<float> get_pad_extent(layout_policy policy, const align::spacing& border) noexcept{
-		const auto [
-			pad_major_src,
-			pad_major_dst,
-			pad_minor_src,
-			pad_minor_dst] = get_pad_ptr(policy);
-
-		return {
-				border.*pad_major_src + border.*pad_major_dst,
-				border.*pad_minor_src + border.*pad_minor_dst
-			};
-	}
 }
 }
 
 namespace mo_yanxi::gui{
 
 export
-[[nodiscard]] inline layout::stated_extent clip_border_from(layout::stated_extent extent, const math::vec2 border_extent) noexcept{
-	if(extent.width.mastering()){extent.width.value = std::fdim(extent.width.value, border_extent.x);}
-	if(extent.height.mastering()){extent.height.value = std::fdim(extent.height.value, border_extent.y);}
-
-	return extent;
+[[nodiscard]] inline layout::constraints clip_border_from(layout::constraints extent, math::vec2 border) noexcept {
+	return {{std::fdim(extent.x.min,border.x),std::fdim(extent.x.max,border.x)},
+	        {std::fdim(extent.y.min,border.y),std::fdim(extent.y.max,border.y)}};
 }
-
-export
-[[nodiscard]] inline layout::optional_mastering_extent clip_border_from(layout::optional_mastering_extent extent, const math::vec2 border_extent) noexcept{
-	extent.set_width(std::fdim(extent.potential_width(), border_extent.x));
-	extent.set_height(std::fdim(extent.potential_height(), border_extent.y));
-
-	return extent;
-}
-
 }

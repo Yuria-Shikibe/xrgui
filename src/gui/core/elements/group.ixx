@@ -31,7 +31,7 @@ protected:
 
 	void layout_children() const{
 		for(auto* element : children_){
-			element->try_layout();
+			if(!element->is_collapsed()) element->try_layout();
 		}
 	}
 
@@ -77,7 +77,7 @@ public:
 	}
 
 	virtual void erase_afterward(std::size_t where){
-		assert(where < exposed_children().size());
+		assert(where < children_.size());
 
 		auto p = children_.extract(where);
 		p->detach_from_scene_recursively();
@@ -87,7 +87,7 @@ public:
 	}
 
 	virtual void erase_instantly(std::size_t where){
-		assert(where < exposed_children().size());
+		assert(where < children_.size());
 
 		children_.erase(where);
 
@@ -182,7 +182,7 @@ public:
 
 		call_stack_builder.push_call_enter(*this, [](const basic_group& s, const draw_call_param& p) static -> draw_call_param{
 			const auto content_bound = s.content_bound_abs();
-			const auto draw_bound = content_bound.intersection_with(p.draw_bound);
+			const auto draw_bound = s.is_overflow_ignored() ? p.draw_bound : content_bound.intersection_with(p.draw_bound);
 			const float opacity_scl = util::get_final_draw_opacity(s, p);
 
 			if(opacity_scl < 0.f || draw_bound.is_roughly_zero_area(0.01f)){
@@ -206,7 +206,7 @@ public:
 		});
 
 		for(const auto& element : exposed_children()){
-			element->record_draw_layer(call_stack_builder);
+			element->record_subtree(call_stack_builder);
 		}
 
 		call_stack_builder.push_call_leave(*this, [](const basic_group& s, const draw_call_param&) static {
@@ -234,6 +234,8 @@ public:
 	[[nodiscard]] bool is_overflow_ignored() const noexcept{
 		return overflowed_state_ == overflowed_state::ignore;
 	}
+
+	void set_clip(bool enabled){ set_overflow_ignored(!enabled); notify_isolated_layout_changed(); }
 
 	void set_overflow_ignored(const bool ignore){
 		if(ignore){
@@ -292,7 +294,7 @@ struct loose_group : basic_group{
 
 	void layout_elem() override{
 		for(const auto& element : children_){
-			element->try_layout();
+			if(!element->is_collapsed()) element->try_layout();
 			element->update_abs_src(content_src_pos_abs());
 		}
 

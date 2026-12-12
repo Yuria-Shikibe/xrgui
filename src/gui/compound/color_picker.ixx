@@ -335,10 +335,10 @@ public:
 		return slider_alpha_;
 	}
 
-	hsv_picker(scene& scene, elem* parent, layout::layout_policy layout_policy, bool has_alpha)
-		: head_body(scene, parent, layout_policy){
+	hsv_picker(scene& scene, elem* parent, layout::direction direction, bool has_alpha)
+		: head_body(scene, parent, direction){
 		interactivity = interactivity_flag::children_only;
-		set_expand_policy(layout::expand_policy::passive);
+		set_sizing(layout::sizing::assigned);
 
 		create_head([](sv_selection& s){
 			s.set_style();
@@ -350,14 +350,14 @@ public:
 			create_body([&](head_body_no_invariant& sliders){
 				sliders.interactivity = interactivity_flag::children_only;
 				sliders.set_style();
-				sliders.set_expand_policy(layout::expand_policy::passive);
+				sliders.set_sizing(layout::sizing::assigned);
 
 				{
 					auto& s = sliders.set_head_elem<slider1d>(make_obv_slider(sliders, [this](float hue){
 						set_color_hue(hue);
 					}));
 					s.set_style();
-					s.set_vertical(layout_policy);
+					s.set_vertical(layout::transpose_layout(direction));
 					s.set_drawer(make_hue_gradient_slider_style());
 					slider_HUE_ = &s;
 				}
@@ -367,26 +367,26 @@ public:
 						set_color_alpha(a);
 					}));
 					s.set_style();
-					s.set_vertical(layout_policy);
+					s.set_vertical(layout::transpose_layout(direction));
 					s.set_drawer(make_alpha_gradient_slider_style());
 					slider_alpha_ = &s;
 				}
-			}, layout_policy);
-			set_body_size({layout::size_category::mastering, 128});
+			}, direction);
+			set_body_size(layout::fixed(128));
 		} else{
 			auto& s = set_body_elem<slider1d>(make_obv_slider(*this, [this](float hue){
 				set_color_hue(hue);
 			}));
 			s.set_style();
-			s.set_vertical(layout_policy);
+			s.set_vertical(layout::transpose_layout(direction));
 			s.set_drawer(make_hue_gradient_slider_style());
 			slider_HUE_ = &s;
-			set_body_size({layout::size_category::mastering, 60});
+			set_body_size(layout::fixed(60));
 		}
 	}
 
 	hsv_picker(scene& scene, elem* parent)
-		: hsv_picker(scene, parent, layout::layout_policy::vert_major, true){
+		: hsv_picker(scene, parent, layout::direction::horizontal, true){
 	}
 
 	graphic::color get_current_color() const noexcept{
@@ -711,19 +711,19 @@ public:
 		return elem_cast<precise_hsv_picker, true>(head_body::head());
 	}
 
-	[[nodiscard]] precise_color_picker(scene& scene, elem* parent, const layout::directional_layout_specifier layout_policy, float input_area_height, bool has_alpha = true)
-	: head_body(scene, parent, layout_policy), has_alpha_{has_alpha}{
+	[[nodiscard]] precise_color_picker(scene& scene, elem* parent, const layout::directional_layout_specifier direction, float input_area_height, bool has_alpha = true)
+	: head_body(scene, parent, direction), has_alpha_{has_alpha}{
 		using namespace std::literals;
 		static constexpr std::u32string_view titles[]{U"R: "sv, U"G: "sv, U"B: "sv, U"A: "sv, U"HEX: "sv};
 
 		create_head([](precise_hsv_picker& s){
 			s.set_style();
 		});
-		set_expand_policy(layout::expand_policy::passive);
+		set_sizing(layout::sizing::assigned);
 
-		if(head_body::get_layout_policy() == layout::layout_policy::vert_major){
+		if(head_body::get_direction() == layout::direction::horizontal){
 			create_body([&](sequence& s){
-				s.set_expand_policy(layout::expand_policy::passive);
+				s.set_sizing(layout::sizing::assigned);
 				s.template_cell.set_pad({4, 4});
 				s.set_style();
 
@@ -734,34 +734,34 @@ public:
 						e.set_self_border({.left = 4});
 						e.set_fit_type(label_fit_type::scl);
 						e.set_tokenized_text({titles[i]});
-					}).cell().set_passive(1);
+					}).cell().fill(1);
 					s.create_back([&](rgba_input& e){
 						e.set_style();
 						rgba_channel_inputs[i] = &e;
-					}, *this).cell().set_passive(1.7f);
+					}, *this).cell().fill(1.7f);
 					if(i != total - 1){
 						s.create_back([](elem& e){
 							e.set_style();
-						}).cell().set_passive(.3f);
+						}).cell().fill(.3f);
 					}
 				}
 				s.create_back([](elem& e){
 					e.set_style();
-				}).cell().set_passive(.3f);
+				}).cell().fill(.3f);
 				s.create_back([](gui::direct_label& e){
 					e.set_style();
 					e.set_self_border({.left = 4});
 					e.set_fit_type(label_fit_type::scl);
 					e.set_tokenized_text({titles[4]});
-				}).cell().set_passive(1.4f);
+				}).cell().fill(1.4f);
 				s.create_back([&](hex_text_edit& e){
 					e.set_style();
 					e.set_view_type(text_edit_view_type::align_y);
-					e.set_expand_policy(layout::expand_policy::passive);
+					e.set_sizing(layout::sizing::assigned);
 					e.text_entire_align = align::pos::center;
 					hex_input_ = &e;
-				}, *this).cell().set_passive(3.2f);
-			}, layout::layout_policy::hori_major);
+				}, *this).cell().fill(3.2f);
+			}, layout::direction::vertical);
 
 			set_body_size(input_area_height);
 		} else {
@@ -769,7 +769,7 @@ public:
 
 			// 提取一个通用的 Lambda，用于创建单个通道（Label + Input）的横向结构
 			auto create_channel_view = [&](head_body_no_invariant& s, int i) {
-				s.set_expand_policy(layout::expand_policy::passive);
+				s.set_sizing(layout::sizing::assigned);
 				s.create_head([i](gui::direct_label& e) {
 					e.set_style();
 					e.set_self_border({.left = 4});
@@ -780,13 +780,13 @@ public:
 					e.set_style();
 					rgba_channel_inputs[i] = &e;
 				}, *this);
-				s.set_head_size({layout::size_category::passive, 1.f});
-				s.set_body_size({layout::size_category::passive, 1.7f});
+				s.set_head_size(layout::fill(1.f));
+				s.set_body_size(layout::fill(1.7f));
 				s.set_pad(4);
 			};
 
 			auto create_hex_view = [&](head_body_no_invariant& s) {
-				s.set_expand_policy(layout::expand_policy::passive);
+				s.set_sizing(layout::sizing::assigned);
 				s.create_head([](gui::direct_label& e) {
 					e.set_style();
 					e.set_self_border({.left = 4});
@@ -796,12 +796,12 @@ public:
 				s.create_body([&](hex_text_edit& e) {
 					e.set_style();
 					e.set_view_type(text_edit_view_type::align_y);
-					e.set_expand_policy(layout::expand_policy::passive);
+					e.set_sizing(layout::sizing::assigned);
 					e.text_entire_align = align::pos::center;
 					hex_input_ = &e;
 				}, *this);
-				s.set_head_size({layout::size_category::passive, 1.f});
-				s.set_body_size({layout::size_category::passive, 4.f});
+				s.set_head_size(layout::fill(1.f));
+				s.set_body_size(layout::fill(4.f));
 				s.set_pad(4);
 			};
 
@@ -809,52 +809,52 @@ public:
 				create_body(
 					[&](sequence& controls){
 						controls.set_style();
-						controls.set_expand_policy(layout::expand_policy::passive);
+						controls.set_sizing(layout::sizing::assigned);
 						controls.template_cell.set_pad({4, 4});
 
 						controls.create_back([&](grid& table){
-							table.set_expand_policy(layout::expand_policy::resize_to_fit);
+							table.set_sizing(layout::sizing::intrinsic);
 							table.set_style();
 
-							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 0); }, layout::layout_policy::hori_major).cell().extent = {
+							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 0); }, layout::direction::vertical).cell().extent = {
 									{.type = grid_extent_type::src_extent, .desc = {0, 1},},
 									{.type = grid_extent_type::src_extent, .desc = {0, 1},},
 								};
-							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 1); }, layout::layout_policy::hori_major).cell().extent = {
+							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 1); }, layout::direction::vertical).cell().extent = {
 									{.type = grid_extent_type::src_extent, .desc = {1, 1},},
 									{.type = grid_extent_type::src_extent, .desc = {0, 1},},
 								};
-							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 2); }, layout::layout_policy::hori_major).cell().extent = {
+							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 2); }, layout::direction::vertical).cell().extent = {
 									{.type = grid_extent_type::src_extent, .desc = {0, 1},},
 									{.type = grid_extent_type::src_extent, .desc = {1, 1},},
 								};
-							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 3); }, layout::layout_policy::hori_major).cell().extent = {
+							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 3); }, layout::direction::vertical).cell().extent = {
 									{.type = grid_extent_type::src_extent, .desc = {1, 1},},
 									{.type = grid_extent_type::src_extent, .desc = {1, 1},},
 								};
 						}, math::vector2<grid_dim_spec>{
-							grid_uniformed_passive{2, {4, 4}},
-							grid_uniformed_passive{2, {4, 4}}
-						}).cell().set_passive(2.f);
+							repeat_track{2, {layout::fill(), {4, 4}}},
+							repeat_track{2, {layout::fill(), {4, 4}}}
+						}).cell().fill(2.f);
 
 						controls.create_back([&](head_body_no_invariant& row){
 							create_hex_view(row);
-						}, layout::layout_policy::hori_major).cell().set_passive(1.f);
+						}, layout::direction::vertical).cell().fill(1.f);
 					});
 			} else{
 				create_body([&](sequence& s){
 					s.set_style();
-					s.set_expand_policy(layout::expand_policy::passive);
+					s.set_sizing(layout::sizing::assigned);
 					s.template_cell.set_pad({4, 4});
 					for(int i = 0; i < 3; ++i){
 						s.create_back([&, i](head_body_no_invariant& row){
 							create_channel_view(row, i);
-						}, layout::layout_policy::hori_major).cell().set_passive(1.f);
+						}, layout::direction::vertical).cell().fill(1.f);
 					}
 					s.create_back([&](head_body_no_invariant& row){
 						create_hex_view(row);
-					}, layout::layout_policy::hori_major).cell().set_passive(1.f);
-				}, layout::layout_policy::vert_major);
+					}, layout::direction::vertical).cell().fill(1.f);
+				}, layout::direction::horizontal);
 			}
 
 			set_body_size(controls_height);
@@ -866,7 +866,7 @@ public:
 	}
 
 	[[nodiscard]] precise_color_picker(scene& scene, elem* parent)
-		: precise_color_picker(scene, parent, layout::directional_layout_specifier::fixed(layout::layout_policy::vert_major), 240, true){
+		: precise_color_picker(scene, parent, layout::directional_layout_specifier::fixed(layout::direction::horizontal), 240, true){
 	}
 };
 

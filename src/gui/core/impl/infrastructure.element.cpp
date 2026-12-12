@@ -251,22 +251,52 @@ void elem::on_ime(events::event_context& ctx, const events::ime_event& event){
 	(void)event;
 }
 
-void elem::set_style(style::target_known_node_ptr<elem>&& style){
-	set_style_assume_synced(std::move(style));
+void elem::set_style(style::target_known_node_ptr<elem> next){
+	sync_style_([h = std::move(next)](elem& el) mutable {
+		el.set_style_assume_synced(std::move(h));
+	});
 }
 
-void elem::set_style_assume_synced(style::target_known_node_ptr<elem>&& style){
+void elem::bind_style(std::string_view family, std::size_t variant) {
+	sync_style_([key = std::string{family}, variant](elem& el) mutable {
+		scene::style_binding b{std::move(key), variant, [](elem& target, const scene::style_binding& binding) static {
+			target.apply_style_(target.get_style_tree_manager().resolve<elem>(binding.family, binding.variant));
+		}};
+		b.signal = el.get_style_tree_manager().watch<elem>(b.family);
+		b.observed = b.signal->version;
+		auto it = el.get_scene().style_bindings_.insert_or_assign(&el, std::move(b)).first;
+		it->second.refresh(el, it->second);
+	});
+}
+
+void elem::unbind_content_() {
+	sync_style_([](elem& el) { el.get_scene().content_bindings_.erase(&el); });
+}
+
+void elem::unbind_style() {
+	sync_style_([](elem& el) { el.get_scene().style_bindings_.erase(&el); });
+}
+
+void elem::refresh_style_metrics_() {
+	const auto inset = style_ ? style_.query_metrics({{this}}).total_inset() : border_t{};
+	if(util::try_modify(style_border_cache_, inset)) notify_layout_changed(propagate_mask::all_force);
+}
+
+void elem::apply_style_(style::style_handle<elem> next) {
+	if(style_ == next) return;
+	auto& s = get_scene();
+	if(next.has_dynamic_metrics()) s.dynamic_style_metrics_.insert(this);
+	else if(style_.has_dynamic_metrics()) s.dynamic_style_metrics_.erase(this);
+	style_ = std::move(next);
+	s.notify_display_state_changed(get_channel());
+	refresh_style_metrics_();
+}
+
+void elem::set_style_assume_synced(style::target_known_node_ptr<elem>&& next){
 	assert(is_on_scene_thread(get_scene()));
-	if(this->style_ == style){
-		return;
-	}
-
-	this->style_ = std::move(style);
-	get_scene().notify_display_state_changed(get_channel());
-
-	if(util::try_modify(style_border_cache_, this->style_ ? style::query_metrics(this->style_, {}).total_inset() : gui::border_t{})){
-		notify_isolated_layout_changed();
-	}
+	if(get_scene().playing_draws_) return set_style(std::move(next));
+	get_scene().style_bindings_.erase(this);
+	apply_style_(std::move(next));
 }
 
 void elem::set_style_assume_synced(style::family_variant v){
@@ -274,22 +304,15 @@ void elem::set_style_assume_synced(style::family_variant v){
 }
 
 void elem::set_style_assume_synced() noexcept{
-	assert(is_on_scene_thread(get_scene()));
-	style_ = {};
-	get_scene().notify_display_state_changed(get_channel());
-	if(util::try_modify(style_border_cache_, {})){
-		notify_isolated_layout_changed();
-	}
+	set_style_assume_synced(style::style_handle<elem>{});
 }
 
 void elem::set_style(style::family_variant v){
-	util::sync_set_elem_style(*this, v);
+	sync_style_([v](elem& el) { el.set_style_assume_synced(v); });
 }
 
 void elem::set_style() noexcept{
-	sync_run([](elem& elem){
-		elem.set_style_assume_synced();
-	});
+	set_style(style::style_handle<elem>{});
 }
 
 bool elem::update(float delta_in_ticks){

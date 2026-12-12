@@ -61,18 +61,16 @@ mo_yanxi::gui::cfg::builtin::make_style_result mo_yanxi::gui::cfg::builtin::make
 
 #pragma region ElemStyles
 		{
-			style::spec::create_entry e{
+			style::spec::palette_entry e{
 				.edge = {assets::round_square::thin_border(), {pal_front_distributor}},
 				.base = {},
 				.back = {assets::round_square::base(), {pal_back_distributor}}
 			};
 
-			auto [itr, rst] = manager.register_style<elem>(style::make_tree_node_ptr(e.make_general()));
-			auto& col = itr->second;
-			auto slice = style::style_tree_slice<elem>{col};
+			auto slice = manager.register_style<elem>(style::make_style(e.make_general()));
 
-			col.default_family.set(style::family_variant::edge_only, style::make_tree_node_ptr(e.make_edge_only()));
-			col.default_family.set(style::family_variant::base_only, style::make_tree_node_ptr(e.make_back_only()));
+			slice.set_default(style::family_variant::edge_only, style::make_tree_node_ptr(e.make_edge_only()));
+			slice.set_default(style::family_variant::base_only, style::make_tree_node_ptr(e.make_back_only()));
 
 			static constexpr auto color_to_dark = [](graphic::color c){
 				return c.set_value(.12f).shift_saturation(-.05f);
@@ -85,89 +83,56 @@ mo_yanxi::gui::cfg::builtin::make_style_result mo_yanxi::gui::cfg::builtin::make
 				auto back_pal = gst.back.pal.node.get_value().copy();
 				back_pal.set_cursor_ignored();
 				gst.back.pal = {back_pal};
-				col.default_family.set(style::family_variant::general_static,
+				slice.set_default(style::family_variant::general_static,
 									   style::make_tree_node_ptr(gst.make_general()));
 			}
 
-			{
-				auto gst = e;
-				static constexpr auto baseColor = graphic::colors::aqua.create_lerp(graphic::colors::AQUA_SKY, .5f);
-				gst.edge.pal = {style::make_theme_palette(baseColor)};
-				gst.back.pal = {style::make_theme_palette(color_to_dark(baseColor))};
-				col.default_family.set(style::family_variant::accent, style::make_tree_node_ptr(gst.make_general()));
-			}
+			const auto add_accent = [&](style::family_variant variant, graphic::color color) {
+				style::spec::fixed_entry fixed{
+					.edge = {e.edge.patch, style::make_theme_palette(color)},
+					.back = {e.back.patch, style::make_theme_palette(color_to_dark(color))},
+					.border = e.border
+				};
+				slice.set_default(variant, style::make_style(fixed.make_general()));
+			};
+			add_accent(style::family_variant::accent, graphic::colors::aqua.create_lerp(graphic::colors::AQUA_SKY, .5f));
+			add_accent(style::family_variant::invalid, graphic::colors::red_dusted.create_lerp(graphic::colors::white, .1f));
+			add_accent(style::family_variant::warning,
+				graphic::color::from_rgba8888(0XDBBB6AFF).create_lerp(graphic::colors::pale_yellow, .5f));
+			add_accent(style::family_variant::accepted, graphic::colors::pale_green);
 
 			{
 				auto gst = e;
-				static constexpr auto baseColor = graphic::colors::red_dusted.create_lerp(graphic::colors::white, .1f);
-				gst.edge.pal = {style::make_theme_palette(baseColor)};
-				gst.back.pal = {style::make_theme_palette(color_to_dark(baseColor))};
-				col.default_family.set(style::family_variant::invalid, style::make_tree_node_ptr(gst.make_general()));
-			}
-
-			{
-				auto gst = e;
-				static constexpr auto baseColor = graphic::color::from_rgba8888(0XDBBB6AFF).create_lerp(
-					graphic::colors::pale_yellow, .5f);
-				gst.edge.pal = {style::make_theme_palette(baseColor)};
-				gst.back.pal = {style::make_theme_palette(color_to_dark(baseColor))};
-				col.default_family.set(style::family_variant::warning, style::make_tree_node_ptr(gst.make_general()));
-			}
-
-			{
-				auto gst = e;
-				static constexpr auto baseColor = graphic::colors::pale_green;
-				gst.edge.pal = {style::make_theme_palette(baseColor)};
-				gst.back.pal = {style::make_theme_palette(color_to_dark(baseColor))};
-				col.default_family.set(style::family_variant::accepted, style::make_tree_node_ptr(gst.make_general()));
-			}
-
-			{
-				auto gst = e;
-				gst.base.patch = {assets::round_square::base()};
+				gst.base.patch = assets::round_square::base();
 				auto base_pal = gst.back.pal.node.get_value().copy();
 				base_pal.mul_alpha(2.f);
 				gst.base.pal = {base_pal};
-				col.default_family.set(style::family_variant::solid,
+				slice.set_default(style::family_variant::solid,
 									   style::make_tree_node_ptr(gst.make_general_with_base()));
 			}
 		}
 #pragma endregion
 
 		{
-			style::spec::create_entry e{
-					.base = {assets::round_square::base(), {style::pal::pastel_gray.copy().mul_rgb(.3f).mul_alpha(.5f)}},
+			style::spec::fixed_entry e{
+					.base = {assets::round_square::base(), style::pal::pastel_gray.copy().mul_rgb(.3f).mul_alpha(.5f)},
 				};
 
-			auto&& slice = manager.get_slice<elem>().value();
-			auto [itr, suc] = slice.insert_or_assign("markdown", style::style_tree_family{});
-			itr->second.set(md::styles::code_block, style::make_tree_node_ptr(e.make_base_only()));
+			auto slice = manager.get_slice<elem>().value();
+			style::style_family<elem> markdown{style::make_empty_elem_style()};
+			markdown.set(md::styles::code_block, style::make_tree_node_ptr(e.make_base_only()));
 
 			static constexpr auto quote_bar_color = graphic::colors::ROYAL.create_lerp(graphic::colors::aqua, .3f);
 			static constexpr auto quote_bg_color  = graphic::colors::dark_gray.copy_set_a(.5f);
 			static constexpr float quote_bar_width = 6.f;
 
-			itr->second.set(md::styles::quote, style::make_tree_node_ptr(
-				style::tree_tuple_fork{
-					style::tree_direct{style::layer_router_static{
-						style::tree_tuple_fork{
-							style::tree_leaf{style::primitives::draw_filled_rect{quote_bg_color}},
-							style::tree_scope{
-								style::bounds::bounds_side_strip{style::bounds::side_dir::left, quote_bar_width},
-								nullptr,
-								style::tree_leaf{style::primitives::draw_filled_rect{quote_bar_color}}
-							}
-						}
-					}},
-					style::tree_metrics_leaf{
-						style::bounds::side_strip_inset{style::bounds::side_dir::left, quote_bar_width},
-						std::in_place_type<elem>
-					},
-					style::tree_metrics_leaf{
-						style::spec::static_metrics{gui::default_border},
-					}
-				}
-			));
+			markdown.set(md::styles::quote, style::make_style(style::sequence(
+				style::layer<1>(style::sequence(
+					style::draw(style::primitives::draw_filled_rect{quote_bg_color}),
+					style::side_strip<style::bounds::side_dir::left>(quote_bar_width,
+						style::draw(style::primitives::draw_filled_rect{quote_bar_color})))),
+				style::metrics(gui::default_border))));
+			slice["markdown"] = std::move(markdown);
 		}
 	}
 
@@ -183,7 +148,8 @@ void example_scene::draw_at(math::frect clipspace, draw_call_stack& call_stack){
 
 	auto& cfg = pass_config;
 
-	for(unsigned i = 0; i < cfg.size(); ++i){
+	for(unsigned pass = 0; pass < cfg.size(); ++pass){
+        const unsigned i = single_target ? cfg.size() - 1 - pass : pass;
 		renderer().update_state(cfg[i].begin_config);
 		renderer().update_state(fx::push_constant{gpip::default_draw_constants{}});
 		const draw_immut_args immut_args{
@@ -215,7 +181,7 @@ void example_scene::draw_impl(rect clip){
 	if(auto flags = check_display_state_changed(); flags != elem_tree_channel{}){
 		if((flags & elem_tree_channel::regular) != elem_tree_channel{}){
 			draw_recorder rec{call_stack_regular_};
-			root().record_draw_layer(rec);
+			root().record_subtree(rec);
 		}
 
 		if((flags & elem_tree_channel::tooltip) != elem_tree_channel{}){
@@ -223,7 +189,7 @@ void example_scene::draw_impl(rect clip){
 			call_stack_tooltip_.resize(seq.size());
 			for(auto&& [idx, elem] : seq | std::views::enumerate){
 				draw_recorder rec{call_stack_tooltip_[idx]};
-				elem.element->record_draw_layer(rec);
+				elem.element->record_subtree(rec);
 			}
 		}
 
@@ -232,7 +198,7 @@ void example_scene::draw_impl(rect clip){
 			call_stack_overlay_.resize(seq.size());
 			for(auto&& [idx, elem] : seq | std::views::enumerate){
 				draw_recorder rec{call_stack_overlay_[idx]};
-				elem->record_draw_layer(rec);
+				elem->record_subtree(rec);
 			}
 		}
 	}

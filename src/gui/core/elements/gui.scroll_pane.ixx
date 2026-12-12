@@ -54,8 +54,9 @@ protected:
 	math::vec2 item_extent_cache_{};
 	math::vec2 saved_scroll_ratio_{};
 
-	layout::layout_specifier layout_policy_{layout::layout_specifier::fixed(layout::layout_policy::hori_major)};
-	layout::expand_policy expand_policy_{layout::expand_policy::passive};
+	layout::layout_specifier direction_{layout::layout_specifier::fixed(layout::direction::vertical)};
+	std::optional<layout::direction> explicit_axes_;
+	layout::sizing sizing_{layout::sizing::assigned};
 	bool bar_caps_size{true};
 	bool force_hori_scroll_enabled_{false};
 	bool force_vert_scroll_enabled_{false};
@@ -92,7 +93,7 @@ public:
 
 
 	[[nodiscard]] scroll_adaptor_base(scene& scene, elem* parent, const layout::layout_specifier policy)
-		: elem(scene, parent), layout_policy_{policy}{
+		: elem(scene, parent), direction_{policy}{
 		interactivity = interactivity_flag::enabled;
 
 		extend_focus_until_mouse_drop = true;
@@ -100,9 +101,14 @@ public:
 		scene_audio_auto_proxy = false;
 	}
 
+	void set_scroll_axis(layout::direction axis){
+		explicit_axes_ = axis;
+		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+	}
+
 	void set_overlay_bar(bool enable){
 		if(util::try_modify(overlay_scroll_bars_, enable)){
-			notify_isolated_layout_changed();
+			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 		}
 	}
 
@@ -111,21 +117,21 @@ public:
 		return overlay_scroll_bars_ ? bar_animator_.get_progress() : 1.0f;
 	}
 
-	[[nodiscard]] layout::layout_policy get_layout_policy() const noexcept override{
-		return layout_policy_.self();
+	[[nodiscard]] layout::direction get_direction() const noexcept override{
+		return direction_.self();
 	}
 
 	[[nodiscard]] layout::layout_specifier get_layout_specifier() const noexcept{
-		return layout_policy_;
+		return direction_;
 	}
 
-	[[nodiscard]] layout::expand_policy get_expand_policy() const noexcept{
-		return expand_policy_;
+	[[nodiscard]] layout::sizing get_sizing() const noexcept{
+		return sizing_;
 	}
 
-	void set_expand_policy(layout::expand_policy policy){
-		if(util::try_modify(expand_policy_, policy)){
-			notify_isolated_layout_changed();
+	void set_sizing(layout::sizing policy){
+		if(util::try_modify(sizing_, policy)){
+			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 		}
 	}
 
@@ -135,7 +141,7 @@ public:
 
 	void set_scroll_bar_stroke(const float scroll_bar_stroke){
 		if(util::try_modify(scroll_bar_stroke_, scroll_bar_stroke)){
-			notify_isolated_layout_changed();
+			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 		}
 	}
 
@@ -169,16 +175,16 @@ protected:
 			elem::parent_contain_constrain(relative_pos);
 	}
 
-	bool set_layout_policy_impl(const layout::layout_policy_setting setting) override{
-		return util::update_layout_policy_setting(
+	bool set_direction_impl(const layout::direction_setting setting) override{
+		return util::update_direction_setting(
 			setting,
-			layout_policy_,
-			[this]{ return util::layout_policy_or_none(search_parent_layout_policy(true)); },
-			[](const layout::layout_policy parent_policy, const layout::layout_specifier specifier){
+			direction_,
+			[this]{ return util::direction_or_none(search_parent_direction(true)); },
+			[](const layout::direction parent_policy, const layout::layout_specifier specifier){
 				return specifier.cache_from(parent_policy);
 			},
-			[this](const layout::layout_policy policy){
-				return layout_policy_.clear_self().cache_from(policy);
+			[this](const layout::direction policy){
+				return direction_.clear_self().cache_from(policy);
 			},
 			[this](const auto&){
 				notify_isolated_layout_changed();
@@ -376,7 +382,8 @@ public:
 #pragma endregion
 
 protected:
-	void draw_scroll_bar(fx::layer_param_pass_t param) const;
+	[[nodiscard]] float bar_draw_opacity(float inherited) const noexcept;
+	void draw_scroll_bar(fx::layer_param_pass_t param, float inherited = 1.f) const;
 	void record_draw_scroll_bar(draw_recorder& call_stack_builder) const;
 };
 
@@ -399,19 +406,30 @@ private:
 	cond_exist<elem*, is_elem_value> children_ptr_cache_{&item_};
 
 public:
-	[[nodiscard]] scroll_adaptor(scene& scene, elem* parent, const layout::layout_specifier policy) requires (!is_elem_value)
+	[[nodiscard]] scroll_adaptor(scene& scene, elem* parent, const layout::layout_specifier policy) requires (!is_elem_child)
 		: scroll_adaptor_base(scene, parent, policy), item_{}{
 	}
 
 	template <typename... Args>
 		requires std::constructible_from<element_type, scene&, elem*, Args&&...>
 	[[nodiscard]] scroll_adaptor(scene& scene, elem* parent, const layout::layout_specifier policy, Args&&... args) requires
-		(is_elem_value)
+		(is_elem_value || (is_elem_ptr && sizeof...(Args) > 0))
 		: scroll_adaptor_base(scene, parent, policy), item_(scene, this, std::forward<Args>(args)...){
+		if constexpr(is_elem_ptr){
+			if(!*item_.raw_addr()) throw std::invalid_argument("scroll_pane requires content");
+		}
 	}
 
-	[[nodiscard]] scroll_adaptor(scene& scene, elem* parent)
-		: scroll_adaptor(scene, parent, layout::layout_specifier::fixed(layout::layout_policy::hori_major)){
+	// Dynamic panes must own a child before layout or input can observe them.
+	template <typename First, typename... Args>
+		requires (is_elem_ptr && std::constructible_from<element_type, scene&, elem*, First&&, Args&&...>)
+	[[nodiscard]] scroll_adaptor(scene& scene, elem* parent, First&& first, Args&&... args)
+		: scroll_adaptor(scene, parent, layout::layout_specifier::fixed(layout::direction::vertical),
+		                 std::forward<First>(first), std::forward<Args>(args)...){
+	}
+
+	[[nodiscard]] scroll_adaptor(scene& scene, elem* parent) requires (!is_elem_ptr)
+		: scroll_adaptor(scene, parent, layout::layout_specifier::fixed(layout::direction::vertical)){
 	}
 
 	[[nodiscard]] elem_span exposed_children() const noexcept override {
@@ -558,41 +576,16 @@ public:
 		}
 	}
 protected:
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override{
-		const auto policy = effective_item_layout_policy();
-		if(policy == layout::layout_policy::none || expand_policy_ == layout::expand_policy::passive)
-			return std::nullopt;
-
-		auto [major, minor] = layout::get_vec_ptr(policy);
-
-		layout::optional_mastering_extent childBound;
-		childBound.set_major_pending(policy);
-		childBound.set_minor(policy, content_extent().*minor);
-
-		auto sz = adaptor_pre_acq_size(childBound);
-		if(!sz) return std::nullopt;
-		const float intrinsic_major = (*sz).*major;
-		const float intrinsic_minor = (*sz).*minor;
-
-		if(expand_policy_ == layout::expand_policy::prefer){
-			if(auto pref = get_prefer_content_extent()){
-				auto& szVal = *sz;
-				szVal.*major = std::max(szVal.*major, (*pref).*major);
-			}
-		}
-
-		if(bar_caps_size && !overlay_scroll_bars_ && intrinsic_minor > content_extent().*minor){
-			auto& szVal = *sz;
-			const float major_spare = std::fdim(szVal.*major, intrinsic_major);
-			szVal.*major += math::clamp_positive(scroll_bar_stroke_ - major_spare);
-		}
-
-		return *sz + border_extent();
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints limits) override {
+		auto measured = measure_viewport(limits,false);
+		if(!measured) return std::nullopt;
+		auto desired = measured->size + measured->bars;
+		if(sizing_ == layout::sizing::prefer) desired.max(get_prefer_content_extent().value_or(math::vec2{}));
+		return limits.clamp(desired);
 	}
 
-
-	bool set_layout_policy_impl(const layout::layout_policy_setting setting) override{
-		const auto changed = scroll_adaptor_base::set_layout_policy_impl(setting);
+	bool set_direction_impl(const layout::direction_setting setting) override{
+		const auto changed = scroll_adaptor_base::set_direction_impl(setting);
 		if(changed){
 			update_item_layout();
 			return true;
@@ -601,135 +594,71 @@ protected:
 	}
 
 private:
-	[[nodiscard]] layout::layout_policy effective_item_layout_policy() const noexcept{
-		const auto policy = get_layout_policy();
-		if(policy != layout::layout_policy::none){
+	[[nodiscard]] layout::direction effective_item_direction() const noexcept{
+		if(explicit_axes_) return *explicit_axes_;
+		const auto policy = get_direction();
+		if(policy != layout::direction::none){
 			return policy;
 		}
 
-		if(const auto item_policy = slot_access::layout_policy(item_adaptor, item_)){
+		if(const auto item_policy = slot_access::direction(item_adaptor, item_)){
 			switch(*item_policy){
-			case layout::layout_policy::hori_major:
-			case layout::layout_policy::vert_major:
+			case layout::direction::vertical:
+			case layout::direction::horizontal:
 				return *item_policy;
 			default:
 				break;
 			}
 		}
 
-		return layout::layout_policy::none;
+		return layout::direction::none;
+	}
+
+	struct viewport_measure {
+		math::vec2 size{}, bars{};
+	};
+	// A non-overlay bar consumes cross-axis space. Each axis can acquire
+	// a bar once, hence two corrections and one final measurement suffice.
+	std::optional<viewport_measure> measure_viewport(layout::constraints limits, bool arrange){
+		using namespace layout;
+		const auto axis = effective_item_direction();
+		const auto viewport = limits.potential_extent();
+		viewport_measure result;
+		for(unsigned pass=0; pass<3; ++pass){
+			const auto room = viewport.copy().fdim(result.bars);
+			constraints child;
+			if(axis != direction::none){
+				const auto [cross,main] = get_vec_ptr(axis);
+				child.set_cross(axis,room.*cross);
+			}
+			if(arrange) adaptor_set_prefer_extent(room);
+			auto measured = adaptor_pre_acq_size(child);
+			if(!measured) return std::nullopt;
+			result.size = *measured;
+			if(!bar_caps_size || overlay_scroll_bars_) break;
+			auto bars = result.bars;
+			if(result.size.x > room.x) bars.y = scroll_bar_stroke_;
+			if(result.size.y > room.y) bars.x = scroll_bar_stroke_;
+			if(bars == result.bars) break;
+			result.bars = bars;
+		}
+		return result;
 	}
 
 	void update_item_layout(){
-		force_hori_scroll_enabled_ = false;
-		force_vert_scroll_enabled_ = false;
-
-		using namespace layout;
-		const auto policy = effective_item_layout_policy();
-
-		math::bool2 fill_mask{};
-		if(policy == layout_policy::none){
-			fill_mask = {false, false};
-		} else{
-			auto [depMajor, depMinor] = layout::get_vec_ptr<bool>(policy);
-			if(expand_policy_ == expand_policy::passive){
-				fill_mask.*depMajor = true;
-				fill_mask.*depMinor = false;
-			} else{
-				fill_mask.*depMajor = false;
-				fill_mask.*depMinor = true;
-			}
-		}
-
-		optional_mastering_extent bound = slot_access::elem_or(
-			item_,
-			[&]{
-				return util::get_child_fill_restriction(content_extent(), fill_mask, !fill_mask);
-			},
-			[&](elem& element){
-				util::apply_child_fill_axes(element, content_extent(), fill_mask, !fill_mask);
-				if(policy != layout::layout_policy::none){
-					adaptor_set_prefer_extent(get_viewport_extent());
-				}
-				return static_cast<const elem&>(element).restriction_extent;
+		force_hori_scroll_enabled_ = force_vert_scroll_enabled_ = false;
+		if(auto measured = measure_viewport(content_extent(),true)){
+			force_hori_scroll_enabled_ = measured->bars.y > 0;
+			force_vert_scroll_enabled_ = measured->bars.x > 0;
+			slot_access::for_elem(item_,[&](elem& child){ child.restriction_extent = measured->size; });
+			adaptor_resize(measured->size,propagate_mask::lower);
+		} else {
+			slot_access::for_elem(item_,[&](elem& child){
+				const auto axis = effective_item_direction();
+				const math::bool2 fill{axis == layout::direction::vertical,axis == layout::direction::horizontal};
+				util::apply_child_fill_axes(child,content_extent(),fill,!fill);
 			});
-
-		if(auto szOpt = adaptor_pre_acq_size(bound)){
-			bool need_self_relayout = false;
-			auto& sz = *szOpt;
-
-			if(bar_caps_size && policy != layout_policy::none){
-				bool need_elem_relayout = false;
-				const float bar_occupied_size = overlay_scroll_bars_ ? 0.0f : scroll_bar_stroke_;
-				auto [major, minor] = layout::get_vec_ptr(policy);
-				auto [depMajor, depMinor] = layout::get_vec_ptr<bool>(policy);
-
-				if(expand_policy_ == expand_policy::passive){
-					if(sz.*minor > content_extent().*minor){
-						float newMajor = math::clamp_positive(bound.potential_extent().*major - bar_occupied_size);
-						bound.set_major(policy, newMajor);
-						need_elem_relayout = true;
-						if(policy == layout_policy::hori_major) force_vert_scroll_enabled_ = true;
-						else force_hori_scroll_enabled_ = true;
-					}
-				} else{
-					if(sz.*major > content_extent().*major){
-						const float minor_spare = std::fdim(content_extent().*minor, sz.*minor);
-						const float bar_minor_shortage = math::clamp_positive(bar_occupied_size - minor_spare);
-						if(policy == layout_policy::hori_major) force_hori_scroll_enabled_ = true;
-						else force_vert_scroll_enabled_ = true;
-
-						if(bar_minor_shortage > 0.0f){
-							if(bound.get_pending().*depMajor){
-								need_self_relayout = true;
-							} else{
-								float newMinor = math::clamp_positive(bound.potential_extent().*minor - bar_minor_shortage);
-								bound.set_minor(policy, newMinor);
-								need_elem_relayout = true;
-							}
-						}
-					}
-				}
-
-				if(need_elem_relayout){
-					auto b = bound;
-					b.apply(content_extent());
-					slot_access::for_elem(item_, [&](elem&){
-						adaptor_set_prefer_extent(b.potential_extent());
-					});
-
-					if(auto s = adaptor_pre_acq_size(bound)) szOpt = s;
-				}
-			}
-
-			if(expand_policy_ == expand_policy::prefer && policy != layout_policy::none){
-				if(auto pref = get_prefer_content_extent()){
-					auto [major, minor] = layout::get_vec_ptr(policy);
-					sz.*major = std::max(sz.*major, (*pref).*major);
-				}
-			}
-
-			adaptor_resize(sz, propagate_mask::local | propagate_mask::child);
-
-			if(need_self_relayout){
-				auto [major, minor] = layout::get_vec_ptr(policy);
-				auto elemSz = item_extent();
-				const float bar_occupied_size = overlay_scroll_bars_ ? 0.0f : scroll_bar_stroke_;
-
-				if(elemSz.*major > content_extent().*major){
-					const float minor_spare = std::fdim(content_extent().*minor, elemSz.*minor);
-					const float bar_minor_shortage = math::clamp_positive(bar_occupied_size - minor_spare);
-					if(bar_minor_shortage > 0.0f){
-						elemSz.*minor = content_extent().*minor;
-						elemSz.*major += static_cast<float>(bar_caps_size) * bar_minor_shortage;
-					}
-				}
-
-				elemSz += border().extent();
-				resize(elemSz);
-			}
 		}
-
 		adaptor_layout_elem();
 		if(overlay_scroll_bars_) this->post_task([](elem& e){util::update_insert(e, update_channel::draw);});
 	}
@@ -778,7 +707,7 @@ protected:
 		slot_access::update_abs_src(item_adaptor, item_, pos);
 	}
 
-	std::optional<math::vec2> adaptor_pre_acq_size(layout::optional_mastering_extent bound){
+	std::optional<math::vec2> adaptor_pre_acq_size(layout::constraints bound){
 		return slot_access::pre_acq_size(item_adaptor, item_, bound);
 	}
 

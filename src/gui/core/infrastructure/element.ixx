@@ -190,6 +190,30 @@ struct input;
 struct scene_input_dispatcher;
 }
 
+// Non-owning group. Only elements measuring a loose axis contribute a
+// natural size, never the expanded size assigned by the previous layout.
+export namespace layout {
+class size_group {
+	struct member { elem* element; float natural{}; };
+	std::vector<member> members_;
+	direction axis_;
+	axis_constraint limits_;
+	float shared_{};
+	void update();
+public:
+	explicit size_group(direction axis = direction::horizontal, axis_constraint limits = {})
+	    : axis_(axis),limits_(limits){}
+	size_group(const size_group&) = delete;
+	size_group& operator=(const size_group&) = delete;
+	~size_group();
+	void add(elem&);
+	void remove(elem&);
+	void include(elem&, constraints, math::vec2&);
+};
+}
+
+export enum class visibility : std::uint8_t { visible, hidden, collapsed };
+
 export struct elem : tooltip::spawner_general<elem>{
 	friend elem_ptr;
 	friend elem_ref_access;
@@ -230,6 +254,8 @@ private:
 
 private:
 	style::target_known_node_ptr<elem> style_{};
+	void apply_style_(style::style_handle<elem> next);
+	void refresh_style_metrics_();
 public:
 
 	[[nodiscard]] style::target_known_node_ptr<elem> get_elem_default_style() const;
@@ -296,7 +322,7 @@ public:
 	 *
 	 * This is layout context, not the element's current extent.
 	 */
-	layout::optional_mastering_extent restriction_extent{layout::pending_size, layout::pending_size};
+	layout::constraints restriction_extent{layout::pending_size, layout::pending_size};
 
 protected:
 	cursor_states cursor_states_{};
@@ -312,6 +338,27 @@ protected:
 	bool disabled{};
 public:
 	bool invisible{};
+private:
+	friend class layout::size_group;
+	layout::size_group* shared_size_{};
+	bool collapsed_{};
+	bool excluded_by_layout_{};
+public:
+	[[nodiscard]] bool is_collapsed() const noexcept { return collapsed_; }
+	void set_collapsed(bool value){
+		if(!util::try_modify(collapsed_, value)) return;
+		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		get_scene().notify_display_state_changed(get_channel());
+	}
+	void set_visibility(visibility value){
+		if(util::try_modify(invisible, value == visibility::hidden))
+			get_scene().notify_display_state_changed(get_channel());
+		set_collapsed(value == visibility::collapsed);
+	}
+	void set_layout_excluded(bool excluded){
+		if(util::try_modify(excluded_by_layout_, excluded))
+			get_scene().notify_display_state_changed(get_channel());
+	}
 
 public:
 	layout_state layout_state{};
@@ -326,8 +373,12 @@ private:
 
 public:
 	unsigned _debug_identity{};
+#ifndef NDEBUG
+	std::stacktrace _debug_creation_stacktrace{std::stacktrace::current(1)};
+#endif
 
 	virtual ~elem(){
+		if(shared_size_) shared_size_->remove(*this);
 		if(scene_refs_attached_){
 			detach_from_scene();
 		}
@@ -533,7 +584,52 @@ public:
 		return style_;
 	}
 
-	void set_style(style::target_known_node_ptr<elem>&& style);
+	void set_style(style::target_known_node_ptr<elem> style);
+	void bind_style(std::string_view family, std::size_t variant = 0);
+	void bind_style(std::string_view family, style::family_variant v) { bind_style(family, std::to_underlying(v)); }
+	void bind_style(style::family_variant v) { bind_style({}, v); }
+	void unbind_style();
+
+protected:
+	template<class E, class Fn>
+	void sync_style_(this E& owner, Fn&& fn) {
+		auto& scene = owner.get_scene();
+		if(!is_on_scene_thread(scene) || scene.playing_draws_) owner.post_task(std::forward<Fn>(fn));
+		else std::invoke(fn, owner);
+	}
+
+	template<auto Member, class E>
+	static void apply_content_(E& owner, style::style_handle<E> next) {
+		if(util::try_modify(owner.*Member, std::move(next)))
+			owner.get_scene().notify_display_state_changed(owner.get_channel());
+	}
+
+	template<auto Member, class E>
+	static void set_content_(E& owner, style::style_handle<E> next) {
+		owner.sync_style_([h = std::move(next)](E& el) mutable {
+			el.get_scene().content_bindings_.erase(&el);
+			apply_content_<Member>(el, std::move(h));
+		});
+	}
+
+	template<auto Member, class E>
+	static void bind_content_(E& owner, std::string_view key, std::size_t index) {
+		owner.sync_style_([key = std::string{key}, index](E& el) mutable {
+			scene::style_binding b{std::move(key), index, [](elem& base, const scene::style_binding& binding) static {
+				auto& target = static_cast<E&>(base);
+				apply_content_<Member>(target, target.get_style_tree_manager().template resolve<E>(
+					binding.family, binding.variant));
+			}};
+			b.signal = el.get_style_tree_manager().template watch<E>(b.family);
+			b.observed = b.signal->version;
+			auto it = el.get_scene().content_bindings_.insert_or_assign(&el, std::move(b)).first;
+			it->second.refresh(el, it->second);
+		});
+	}
+
+	void unbind_content_();
+
+public:
 
 	void set_style_assume_synced(style::target_known_node_ptr<elem>&& style);
 
@@ -579,7 +675,19 @@ protected:
 	}
 
 public:
-	virtual void record_draw_layer(draw_recorder& call_stack_builder) const{
+    // Visibility changes independently of the cached drawing commands. Gate the
+    // whole subtree at playback, before any child can push a clip or transform.
+    void record_subtree(draw_recorder& calls) const {
+        calls.push_call_enter(*this, [](const elem& e, const draw_call_param& parent) static {
+            auto next = parent;
+            if (!e.is_visible()) next.current_subject = nullptr;
+            return next;
+        });
+        record_draw_layer(calls);
+        calls.push_call_leave();
+    }
+
+    virtual void record_draw_layer(draw_recorder& call_stack_builder) const{
 		if(style_){
 			record_drawer_draw_context(call_stack_builder, [](const elem& e, draw_recorder& s){
 				style::draw_record(e.style_, s);
@@ -656,59 +764,66 @@ protected:
 	 *
 	 * *recommended* to be const
 	 *
-	 * @param extent : any tag of the length should be within {mastering, external}
+	 * @param extent Available interval on each content axis.
 	 * @return expected CONTENT size, or nullopt
 	 */
-	virtual std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent){
+	virtual std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent){
 		return std::nullopt;
 	}
 
 public:
-	FORCE_INLINE inline std::optional<math::vec2> pre_acquire_size_no_border_clip(const layout::optional_mastering_extent extent){
+	FORCE_INLINE inline std::optional<math::vec2> pre_acquire_size_no_border_clip(const layout::constraints extent){
 		return pre_acquire_size_impl(extent).transform([&, this](const math::vec2 v){
-			return size_.clamp(v + border_extent()).min(extent.potential_extent());
+			return extent.clamp(size_.clamp(v + border_extent()));
 		});
 	}
 
-	FORCE_INLINE inline std::optional<math::vec2> pre_acquire_size(const layout::optional_mastering_extent extent){
-		return pre_acquire_size_impl(clip_border_from(extent, border_extent())).transform([&, this](const math::vec2 v){
+	FORCE_INLINE inline std::optional<math::vec2> pre_acquire_size(const layout::constraints extent){
+		if(is_collapsed()) return math::vec2{};
+		auto allowed = extent;
+		const auto limit = size_.get_maximum_size();
+		if(!allowed.x.tight()) allowed.x.max = std::max(allowed.x.min, std::min(allowed.x.max, limit.x));
+		if(!allowed.y.tight()) allowed.y.max = std::max(allowed.y.min, std::min(allowed.y.max, limit.y));
+		return pre_acquire_size_impl(clip_border_from(allowed, border_extent())).transform([&, this](const math::vec2 v){
 			assert(!v.is_NaN());
-			return size_.clamp(v + border_extent()).min(extent.potential_extent());
+			auto desired = size_.clamp(v + border_extent());
+			if(shared_size_) shared_size_->include(*this,extent,desired);
+			return extent.clamp(desired);
 		});
 	}
 
-	[[nodiscard]] virtual layout::layout_policy get_layout_policy() const noexcept{
-		return layout::layout_policy::none;
+	[[nodiscard]] virtual layout::direction get_direction() const noexcept{
+		return layout::direction::none;
 	}
 
-	bool propagate_layout_policy(const layout::layout_policy layout_policy_of_parent){
-		if(!set_layout_policy_impl(layout::layout_policy_setting{layout_policy_of_parent})){
+	bool propagate_direction(const layout::direction direction_of_parent){
+		if(!set_direction_impl(layout::direction_setting{direction_of_parent})){
 			return false;
 		}
 
-		auto policy_to_children = get_layout_policy();
-		if(policy_to_children == layout::layout_policy::none){
-			policy_to_children = layout_policy_of_parent;
+		auto policy_to_children = get_direction();
+		if(policy_to_children == layout::direction::none){
+			policy_to_children = direction_of_parent;
 		}
 
 		for(auto&& collect_child : collect_children()){
 			collect_child.for_each([policy_to_children](elem& e){
-				e.propagate_layout_policy(policy_to_children);
+				e.propagate_direction(policy_to_children);
 			});
 		}
 		return true;
 	}
 
 	bool set_layout_spec(const layout::layout_specifier specifier){
-		return set_layout_policy_impl(layout::layout_policy_setting{specifier});
+		return set_direction_impl(layout::direction_setting{specifier});
 	}
 
 	bool set_layout_spec(const layout::directional_layout_specifier specifier){
-		return set_layout_policy_impl(layout::layout_policy_setting{specifier});
+		return set_direction_impl(layout::direction_setting{specifier});
 	}
 
-	bool set_layout_spec(const layout::layout_policy specifier){
-		return set_layout_policy_impl(layout::layout_policy_setting{layout::layout_specifier::fixed(specifier)});
+	bool set_layout_spec(const layout::direction specifier){
+		return set_direction_impl(layout::direction_setting{layout::layout_specifier::fixed(specifier)});
 	}
 
 	//TODO responsibility chain to notify one?
@@ -735,42 +850,42 @@ protected:
 	 * Containers override this to store fixed or mapped policies. The default
 	 * implementation accepts raw policies and ignores specifier mappings.
 	 */
-	virtual bool set_layout_policy_impl(const layout::layout_policy_setting setting){
+	virtual bool set_direction_impl(const layout::direction_setting setting){
 		return setting.is_policy();
 	}
 
-	void propagate_layout_policy_to_children() const{
-		auto policy_to_children = get_layout_policy();
-		if(policy_to_children == layout::layout_policy::none){
+	void propagate_direction_to_children() const{
+		auto policy_to_children = get_direction();
+		if(policy_to_children == layout::direction::none){
 			return;
 		}
 		for(auto&& collect_child : collect_children()){
 			collect_child.for_each([policy_to_children](elem& e){
-				e.propagate_layout_policy(policy_to_children);
+				e.propagate_direction(policy_to_children);
 			});
 		}
 	}
 
-	virtual std::optional<layout::layout_policy> search_layout_policy_getter_impl() const noexcept{
-		return get_layout_policy();
+	virtual std::optional<layout::direction> search_direction_getter_impl() const noexcept{
+		return get_direction();
 	}
 
 public:
-	[[nodiscard]] FORCE_INLINE inline static std::optional<layout::layout_policy> search_layout_policy(const elem* from, bool allowNone) noexcept{
+	[[nodiscard]] FORCE_INLINE inline static std::optional<layout::direction> search_direction(const elem* from, bool allowNone) noexcept{
 		auto ptr = from;
 		while(true){
 			if(!ptr){
 				return std::nullopt;
 			}
-			if(auto p = ptr->search_layout_policy_getter_impl()){
-				if(allowNone || p.value() != layout::layout_policy::none)return p;
+			if(auto p = ptr->search_direction_getter_impl()){
+				if(allowNone || p.value() != layout::direction::none)return p;
 			}
 			ptr = ptr->parent();
 		}
 	}
 
-	[[nodiscard]] FORCE_INLINE inline std::optional<layout::layout_policy> search_parent_layout_policy(bool allowNone) const noexcept{
-		return search_layout_policy(parent(), allowNone);
+	[[nodiscard]] FORCE_INLINE inline std::optional<layout::direction> search_parent_direction(bool allowNone) const noexcept{
+		return search_direction(parent(), allowNone);
 	}
 
 protected:
@@ -1012,7 +1127,7 @@ public:
 
 	[[nodiscard]] FORCE_INLINE inline bool is_toggled() const noexcept{ return toggled; }
 
-	[[nodiscard]] FORCE_INLINE inline bool is_visible() const noexcept{ return !invisible; }
+	[[nodiscard]] FORCE_INLINE inline bool is_visible() const noexcept{ return !invisible && !collapsed_ && !excluded_by_layout_; }
 
 	[[nodiscard]] FORCE_INLINE inline bool is_disabled() const noexcept{ return disabled; }
 
@@ -1134,6 +1249,7 @@ public:
 	FORCE_INLINE inline bool set_max_extent(math::vec2 ext) noexcept{
 		if(size_.set_maximum_size(ext)){
 			this->resize(extent());
+			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 			return true;
 		}
 		return false;
@@ -1142,6 +1258,7 @@ public:
 	FORCE_INLINE inline bool set_min_extent(math::vec2 ext) noexcept{
 		if(size_.set_minimum_size(ext)){
 			this->resize(extent());
+			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 			return true;
 		}
 		return false;
@@ -1202,7 +1319,7 @@ public:
 
 	void set_self_border(align::spacing border) {
 		if(util::try_modify(border_, border)){
-			notify_layout_changed(propagate_mask::lower);
+			notify_layout_changed(propagate_mask::all_force);
 		}
 	}
 
@@ -1238,7 +1355,7 @@ public:
 	}
 
 	[[nodiscard]] FORCE_INLINE inline bool is_interactable() const noexcept{
-		if(invisible) return false;
+		if(!is_visible()) return false;
 		if(disabled) return false;
 		if((interactivity & interactivity_flag::self_interactable) == interactivity_flag{})return false;
 		return true;
@@ -1277,11 +1394,17 @@ public:
 	}
 
 	FORCE_INLINE inline bool set_prefer_extent(math::vec2 extent) noexcept{
+		if(!assign_prefer_extent(extent)) return false;
+		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		return true;
+	}
+
+	bool assign_prefer_extent(math::vec2 extent) noexcept {
 		return util::try_modify(preferred_size_, size_.clamp(extent));
 	}
 
 	FORCE_INLINE inline bool set_prefer_extent_to_current() noexcept{
-		return util::try_modify(preferred_size_, extent());
+		return set_prefer_extent(extent());
 	}
 
 	[[nodiscard]] FORCE_INLINE inline std::optional<vec2> get_prefer_extent() const noexcept{
@@ -1355,10 +1478,49 @@ private:
 };
 
 
+inline layout::size_group::~size_group(){
+	for(auto& m : members_) m.element->shared_size_ = nullptr;
+}
+inline void layout::size_group::add(elem& e){
+	if(e.shared_size_ == this) return;
+	if(e.shared_size_) e.shared_size_->remove(e);
+	members_.push_back({&e});
+	e.shared_size_ = this;
+	e.notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+}
+inline void layout::size_group::remove(elem& e){
+	if(e.shared_size_ != this) return;
+	e.shared_size_ = nullptr;
+	std::erase_if(members_,[&](const member& m){ return m.element == &e; });
+	update();
+}
+inline void layout::size_group::update(){
+	float maximum{};
+	for(auto& m : members_){
+		bool active = true;
+		for(const auto* p = m.element; p; p = p->parent()){
+			if(p->is_collapsed()){ active=false; break; }
+		}
+		if(active) maximum = std::max(maximum,m.natural);
+	}
+	if(util::try_modify(shared_, limits_.clamp(maximum))){
+		for(auto& m : members_)
+			m.element->notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+	}
+}
+inline void layout::size_group::include(elem& e, constraints limits, math::vec2& size){
+	const bool width = axis_ == direction::horizontal;
+	if(width ? limits.x.tight() : limits.y.tight()) return;
+	auto& value = width ? size.x : size.y;
+	for(auto& m : members_) if(m.element == &e){ m.natural = value; break; }
+	update();
+	value = shared_;
+}
+
 namespace util{
 export
 FORCE_INLINE constexpr bool is_draw_param_valid(const elem& s, const draw_call_param& p) noexcept {
-	if(s.invisible) return false;
+	if(!s.is_visible()) return false;
 	if(!p.draw_bound.overlap_inclusive(s.bound_abs())) return false;
 	return true;
 }
@@ -1412,7 +1574,7 @@ std::vector<elem*, std::remove_cvref_t<Alloc>> dfs_find_deepest_element(elem* ro
 
 
 export
-layout::optional_mastering_extent get_child_fill_restriction(
+layout::constraints get_child_fill_restriction(
 	const math::vec2 boundSize,
 	const math::bool2 fill_axes = {true, true},
 	const math::bool2 expansion_mask = {false, false}){
@@ -1420,7 +1582,7 @@ layout::optional_mastering_extent get_child_fill_restriction(
 	// axes, expansion_mask selects whether the child may resolve that axis freely and
 	// propagate the requirement upward (pending) or remains bounded by boundSize.
 	const auto [fx, fy] = fill_axes;
-	layout::optional_mastering_extent restriction_extent;
+	layout::constraints restriction_extent;
 
 
 	if(fx) restriction_extent.set_width(boundSize.x);

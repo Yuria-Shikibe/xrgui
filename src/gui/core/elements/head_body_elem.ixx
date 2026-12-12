@@ -16,15 +16,15 @@ export
 struct head_body_base : elem{
 protected:
 	elem_array<2> items{};
-	std::array<layout::stated_size, 2> item_size{};
-	layout::directional_layout_specifier layout_policy_{layout::directional_layout_specifier::fixed(layout::layout_policy::hori_major)};
+	std::array<layout::axis_size, 2> item_size{layout::fill(),layout::fill()};
+	layout::directional_layout_specifier direction_{layout::directional_layout_specifier::fixed(layout::direction::vertical)};
 
 	float pad_ = 8;
 	bool transpose_head_and_body_{};
 
-	virtual void set_item_size(bool isContent, layout::stated_size size){
+	virtual void set_item_size(bool isContent, layout::axis_size size){
 		if(util::try_modify(item_size[isContent], size)){
-			notify_isolated_layout_changed();
+			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 		}
 	}
 
@@ -34,9 +34,9 @@ public:
 		interactivity = interactivity_flag::children_only;
 	}
 
-	[[nodiscard]] head_body_base(scene& scene, elem* parent, const layout::directional_layout_specifier layout_policy)
+	[[nodiscard]] head_body_base(scene& scene, elem* parent, const layout::directional_layout_specifier direction)
 	: elem(scene, parent),
-	layout_policy_(layout_policy){
+	direction_(direction){
 		interactivity = interactivity_flag::children_only;
 	}
 
@@ -49,28 +49,28 @@ public:
 		return *items[1];
 	}
 
-	void set_head_size(layout::stated_size size){
+	void set_head_size(layout::axis_size size){
 		set_item_size(false, size);
 	}
 
-	void set_body_size(layout::stated_size size){
+	void set_body_size(layout::axis_size size){
 		set_item_size(true, size);
 	}
 
 	void set_head_size(float size){
-		set_item_size(false, {layout::size_category::mastering, size});
+		set_item_size(false, layout::fixed(size));
 	}
 
 	void set_body_size(float size){
-		set_item_size(true, {layout::size_category::mastering, size});
+		set_item_size(true, layout::fixed(size));
 	}
 
-	[[nodiscard]] layout::layout_policy get_layout_policy() const noexcept final{
-		return layout_policy_.self();
+	[[nodiscard]] layout::direction get_direction() const noexcept final{
+		return direction_.self();
 	}
 
 	[[nodiscard]] layout::layout_specifier get_layout_specifier() const noexcept{
-		return layout_policy_;
+		return direction_;
 	}
 
 	[[nodiscard]] float get_pad() const noexcept{
@@ -79,7 +79,7 @@ public:
 
 	void set_pad(const float pad){
 		if(util::try_modify(pad_, pad)){
-			notify_isolated_layout_changed();
+			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 		}
 	}
 
@@ -136,7 +136,7 @@ public:
 						};
 				});
 
-			item->record_draw_layer(call_stack_builder);
+			item->record_subtree(call_stack_builder);
 
 			call_stack_builder.push_call_leave(
 				*item, [](const elem& child, const draw_call_param&) static{
@@ -152,34 +152,33 @@ public:
 	}
 
 	rect get_separator_region_element_local() const noexcept{
-		const auto [major, minor] = layout::get_vec_ptr(get_layout_policy());
-		auto head_extent = head().extent();
+		const auto [major, minor] = layout::get_vec_ptr(get_direction());
 
 		math::vec2 region_ext;
 		math::vec2 offset{};
 		region_ext.*major = extent().*major - border().extent().* major;
-		region_ext.*minor = pad_;
+		region_ext.*minor = pad_ * get_scaling().*minor;
 
-		offset.*minor += head_extent.*minor;
+		offset.*minor = items[transpose_head_and_body_]->extent().*minor;
 
 		return rect{tags::from_extent, offset, region_ext};
 	}
 
 
 protected:
-	bool set_layout_policy_impl(const layout::layout_policy_setting setting) override{
-		return util::update_layout_policy_setting(
+	bool set_direction_impl(const layout::direction_setting setting) override{
+		return util::update_direction_setting(
 			setting,
-			layout_policy_,
-			[this]{ return util::layout_policy_or_none(search_parent_layout_policy(true)); },
-			[](const layout::layout_policy parent_policy, const layout::layout_specifier specifier){
+			direction_,
+			[this]{ return util::direction_or_none(search_parent_direction(true)); },
+			[](const layout::direction parent_policy, const layout::layout_specifier specifier){
 				return layout::directional_layout_specifier{specifier}.cache_from(parent_policy);
 			},
-			[this](const layout::layout_policy policy){
-				return layout_policy_.cache_from(policy);
+			[this](const layout::direction policy){
+				return direction_.cache_from(policy);
 			},
 			[this](const layout::directional_layout_specifier candidate){
-				on_layout_policy_changed(candidate.self());
+				on_direction_changed(candidate.self());
 			}
 		);
 	}
@@ -188,7 +187,7 @@ protected:
 		requires (std::constructible_from<E, scene&, elem*, Args...>)
 	E& emplace(bool as_body, Args&&... args){
 		items[as_body] = elem_ptr{get_scene(), this, std::in_place_type<E>, std::forward<Args>(args)...};
-		notify_isolated_layout_changed();
+		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 		return static_cast<E&>(*items[as_body]);
 	}
 
@@ -199,7 +198,7 @@ protected:
 		Args&&... args
 	){
 		items[as_body] = elem_ptr{get_scene(), this, std::forward<Fn>(init), std::forward<Args>(args)...};
-		notify_isolated_layout_changed();
+		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 		return static_cast<elem_init_func_create_t<Fn>&>(*items[as_body]);
 	}
 
@@ -228,7 +227,7 @@ protected:
 	template <typename E = elem>
 	auto& set_elem(bool as_body, elem_ptr&& item){
 		items[as_body] = std::move(item);
-		notify_isolated_layout_changed();
+		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 		return static_cast<E&>(*items[as_body]);
 	}
 
@@ -254,11 +253,11 @@ protected:
 	virtual void set_children_src() const{
 		assert(items[0] != nullptr);
 		assert(items[1] != nullptr);
-		auto [_, minor] = layout::get_vec_ptr(get_layout_policy());
+		auto [_, minor] = layout::get_vec_ptr(get_direction());
 
 		auto sz = items[transpose_head_and_body_]->extent();
 		math::vec2 relOff{};
-		relOff.*minor += pad_ + sz.*minor;
+		if(!items[transpose_head_and_body_]->is_collapsed()) relOff.*minor += pad_ * get_scaling().*minor + sz.*minor;
 		items[transpose_head_and_body_]->set_rel_pos({});
 		items[!transpose_head_and_body_]->set_rel_pos(relOff);
 
@@ -267,118 +266,55 @@ protected:
 		items[!transpose_head_and_body_]->update_abs_src(src);
 	}
 
-	struct layout_minor_dim_conifg{
-		float masterings;
-		float passive;
-		std::array<float, 2> size;
+	struct pair_layout {
+		std::array<float,2> size{};
+		float total{};
 	};
-
-	[[nodiscard]] layout_minor_dim_conifg get_layout_minor_dim_config(
-		float layout_major_size
-	) const{
-		auto [majorTarget, minorTarget] = layout::get_vec_ptr(get_layout_policy());
-
-		const float minorScaling = get_scaling().*minorTarget;
-		layout_minor_dim_conifg result{};
-
-		for(unsigned i = 0; i < items.size(); ++i){
-			auto& item = items[i];
-			const auto& size = item_size[i];
-
-			switch(size.type){
-			case layout::size_category::pending:{
-				math::vec2 vec;
-				vec.*majorTarget = layout_major_size;
-				vec.*minorTarget = std::numeric_limits<float>::infinity();
-
-				auto rst = item->pre_acquire_size(vec).value_or({}).*minorTarget;
-				result.size[i] = rst;
-				result.masterings += rst;
-				break;
-			}
-			case layout::size_category::mastering:{
-				float value = size.value * minorScaling;
-				result.size[i] = value;
-				result.masterings += value;
-				break;
-			}
-			case layout::size_category::passive:{
-				result.size[i] = size.value;
-				result.passive += size.value;
-				break;
-			}
-			case layout::size_category::scaling:{
-				float value = size.value * layout_major_size;
-
-				result.size[i] = value;
-				result.masterings += value;
-				break;
-			}
-			}
+	[[nodiscard]] pair_layout measure_pair(float cross_size, float available = layout::pending_size) const {
+		auto [cross,main] = layout::get_vec_ptr(get_direction());
+		std::array<layout::allocation_item,2> slots{};
+		float gap = pad_ * get_scaling().*main;
+		for(unsigned i=0;i<2;++i){
+			auto& e = *items[i];
+			if(e.is_collapsed()){ gap=0; continue; }
+			const auto spec = item_size[i];
+			layout::constraints limits;
+			limits.set_cross(get_direction(),cross_size);
+			const bool measure = spec.pending() ||
+				(spec.source == layout::size_source::relative && !std::isfinite(available)) ||
+				(spec.source == layout::size_source::aspect && !std::isfinite(cross_size));
+			const float natural = measure ? e.pre_acquire_size(limits).value_or(e.extent_raw().get_minimum_size()).*main : 0;
+			slots[i] = {spec.resolve(get_scaling().*main,natural,available,cross_size),
+				{e.extent_raw().get_minimum_size().*main,e.extent_raw().get_maximum_size().*main},
+				spec.growth,spec.contraction};
 		}
-
-		result.masterings += pad_;
-
-		return result;
+		auto result = layout::allocate(slots,std::fdim(available,gap));
+		return {{slots[0].length,slots[1].length},result.used+gap};
 	}
 
-	void layout_children(layout::expand_policy expand_policy_){
-		auto [majorTarget, minorTarget] = layout::get_vec_ptr(get_layout_policy());
-
-		bool majorPending{restriction_extent.get_pending().*layout::get_vec_ptr<bool>(get_layout_policy()).major};
-
-
-		auto content_sz = content_extent();
-		const auto minor_config = get_layout_minor_dim_config(content_sz.*majorTarget);
-
-		if(expand_policy_ != layout::expand_policy::passive){
-			math::vec2 size;
-			size.*majorTarget = content_sz.*majorTarget;
-			size.*minorTarget = minor_config.masterings;
-			size += border().extent();
-
-			if(expand_policy_ == layout::expand_policy::prefer){
-				size.max(get_prefer_extent().value_or({}));
-			}
-
-			size.min(restriction_extent.potential_extent());
-			resize(size, propagate_mask::force_upper);
-
-			content_sz = content_extent();
+	void layout_children(layout::sizing policy){
+		auto [cross,main] = layout::get_vec_ptr(get_direction());
+		auto extent = content_extent();
+		if(policy != layout::sizing::assigned && layout::is_size_pending(restriction_extent.potential_extent().*main)){
+			extent.*main = measure_pair(extent.*cross).total;
+			if(policy == layout::sizing::prefer) extent.max(get_prefer_content_extent().value_or(math::vec2{}));
+			resize(extent + border_extent(),propagate_mask::force_upper);
+			extent = content_extent();
 		}
-
-		const auto remains = std::fdim(content_sz.*minorTarget, minor_config.masterings);
-		const auto passive_unit = remains / minor_config.passive;
-
-		for (auto&& [idx, item] : items | std::views::enumerate){
-			auto minor = minor_config.size[idx];
-			if(item_size[idx].type == layout::size_category::passive)minor *= passive_unit;
-			math::vec2 cell_sz;
-			cell_sz.*majorTarget = content_sz.*majorTarget;
-			cell_sz.*minorTarget = minor;
-
-			if(item_size[idx].pending()){
-				item->restriction_extent.set_minor_pending(get_layout_policy());
-			} else{
-				item->restriction_extent.set_minor(get_layout_policy(), minor);
-			}
-
-			if(majorPending){
-				item->restriction_extent.set_major_pending(get_layout_policy());
-			} else{
-				item->restriction_extent.set_major(get_layout_policy(), cell_sz.*majorTarget);
-			}
-
-			item->resize(cell_sz, propagate_mask::lower);
-			item->try_layout();
+		const auto result = measure_pair(extent.*cross,extent.*main);
+		for(unsigned i=0;i<2;++i){
+			auto& e = *items[i];
+			if(e.is_collapsed()) continue;
+			extent.*main = result.size[i];
+			e.restriction_extent = extent;
+			e.resize(extent,propagate_mask::lower);
+			e.try_layout();
 		}
-
 		set_children_src();
 	}
 
-
-	virtual void on_layout_policy_changed(const layout::layout_policy layout_policy){
-		notify_isolated_layout_changed();
+	virtual void on_direction_changed(const layout::direction direction){
+		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 	}
 };
 
@@ -386,14 +322,14 @@ export struct head_body : head_body_base{
 	using head_body_base::head_body_base;
 
 private:
-	layout::expand_policy expand_policy_{};
+	layout::sizing sizing_{};
 
 public:
-	void set_expand_policy(layout::expand_policy policy){
-		if(util::try_modify(expand_policy_, policy)){
-			notify_isolated_layout_changed();
+	void set_sizing(layout::sizing policy){
+		if(util::try_modify(sizing_, policy)){
+			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 
-			if(expand_policy_ == layout::expand_policy::passive){
+			if(sizing_ == layout::sizing::assigned){
 				layout_state.inherent_accept_mask -= propagate_mask::child;
 				layout_state.intercept_lower_to_isolated = true;
 			} else{
@@ -403,129 +339,38 @@ public:
 		}
 	}
 
-	[[nodiscard]] layout::expand_policy get_expand_policy() const noexcept{
-		return expand_policy_;
+	[[nodiscard]] layout::sizing get_sizing() const noexcept{
+		return sizing_;
 	}
 
 
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override{
-
-		if(get_layout_policy() == layout::layout_policy::none){
-			if(extent.fully_mastering()) return extent.potential_extent();
-			return std::nullopt;
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints limits) override {
+		if(!items[0] || !items[1]) return std::nullopt;
+		const auto policy = get_direction();
+		const auto [cross,main] = layout::get_vec_ptr(policy);
+		const auto [free_cross,free_main] = layout::get_vec_ptr<bool>(policy);
+		auto extent = limits.potential_extent();
+		if(limits.get_pending().*free_cross){
+			auto slots = measure_pair(extent.*cross,extent.*main);
+			float needed{};
+			for(unsigned i=0;i<2;++i){
+				if(items[i]->is_collapsed()) continue;
+				layout::constraints child;
+				child.set_main(policy,slots.size[i]);
+				const auto natural = items[i]->pre_acquire_size(child).value_or(items[i]->extent_raw().get_minimum_size());
+				needed = std::max(needed,natural.*cross);
+			}
+			extent.*cross = std::min(extent.*cross,needed);
 		}
-
-		auto [majorTargetDep, minorTargetDep] = layout::get_vec_ptr<bool>(get_layout_policy());
-		const auto dep = extent.get_pending();
-		auto [majorTarget, minorTarget] = layout::get_vec_ptr(get_layout_policy());
-
-
-		if(dep.*majorTargetDep){
-
-			if(dep.*minorTargetDep) return std::nullopt;
-
-
-			assert(items[0] != nullptr);
-			assert(items[1] != nullptr);
-
-			const auto& sz0 = item_size[0];
-			const auto& sz1 = item_size[1];
-
-
-			if(sz0.type == layout::size_category::scaling || sz0.type == layout::size_category::pending ||
-			   sz1.type == layout::size_category::scaling || sz1.type == layout::size_category::pending){
-				return std::nullopt;
-			}
-
-			const float known_minor = extent.potential_extent().*minorTarget;
-			const float available_minor = std::max(0.0f, known_minor - pad_);
-			float minor_alloc[2]{};
-
-
-			const float minorScaling = get_scaling().*minorTarget;
-			const float m0 = sz0.value * minorScaling;
-			const float m1 = sz1.value * minorScaling;
-
-
-			if(sz0.type == layout::size_category::mastering && sz1.type == layout::size_category::passive){
-				minor_alloc[0] = m0;
-				minor_alloc[1] = math::fdim(available_minor, m0);
-			} else if(sz1.type == layout::size_category::mastering && sz0.type == layout::size_category::passive){
-				minor_alloc[1] = m1;
-				minor_alloc[0] = math::fdim(available_minor, m1);
-			} else if(sz0.type == layout::size_category::passive && sz1.type == layout::size_category::passive){
-
-				const float sum = sz0.value + sz1.value;
-				if(sum > 0){
-					minor_alloc[0] = available_minor * (sz0.value / sum);
-					minor_alloc[1] = available_minor * (sz1.value / sum);
-				} else {
-					minor_alloc[0] = available_minor * 0.5f;
-					minor_alloc[1] = available_minor * 0.5f;
-				}
-			} else if(sz0.type == layout::size_category::mastering && sz1.type == layout::size_category::mastering){
-				minor_alloc[0] = m0;
-				minor_alloc[1] = m1;
-			}
-
-			float max_major = 0.0f;
-			bool has_valid_child = false;
-
-
-			for(unsigned i = 0; i < 2; ++i){
-				math::vec2 child_ext_vec;
-				child_ext_vec.*majorTarget = layout::pending_size;
-				child_ext_vec.*minorTarget = minor_alloc[i];
-
-				auto child_res = items[i]->pre_acquire_size(child_ext_vec);
-
-
-				if(child_res){
-					has_valid_child = true;
-					max_major = std::max(max_major, child_res.value().*majorTarget);
-				}
-			}
-
-
-			if(!has_valid_child) return std::nullopt;
-
-			math::vec2 result;
-			result.*majorTarget = max_major;
-			result.*minorTarget = known_minor;
-
-
-			if(auto pref = get_prefer_content_extent(); pref && get_expand_policy() == layout::expand_policy::prefer){
-				result.max(pref.value());
-			}
-
-			return result;
-		}
-
-
-		auto potential = extent.potential_extent();
-
-		if(dep.*minorTargetDep){
-			if(get_expand_policy() == layout::expand_policy::passive){
-				potential.*minorTarget = this->content_extent().*minorTarget;
-			} else{
-				potential.*minorTarget = get_layout_minor_dim_config(potential.*majorTarget).masterings;
-			}
-		}
-
-		if(auto pref = get_prefer_content_extent(); pref && get_expand_policy() == layout::expand_policy::prefer){
-			potential.max(pref.value());
-		}
-
-		return potential;
+		if(limits.get_pending().*free_main) extent.*main = measure_pair(extent.*cross).total;
+		if(sizing_ == layout::sizing::prefer) extent.max(get_prefer_content_extent().value_or(math::vec2{}));
+		return limits.clamp(extent);
 	}
 
 	void layout_elem() override{
 		elem::layout_elem();
-		layout_children(expand_policy_);
+		layout_children(sizing_);
 
-		for(auto& item : items){
-			item->try_layout();
-		}
 	}
 };
 

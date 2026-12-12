@@ -6,23 +6,23 @@ import std;
 namespace mo_yanxi::gui{
 
 
-struct sequence_pre_layout_result{
-	float masterings;
-	float passive;
-	bool complete{true};
-};
-
-//TODO when is passive and mastering exceeded the given content size, set a scissor
-
 export
-struct sequence : celled_group<cell_adaptor<layout::partial_mastering_cell>>{
+struct sequence : celled_group<cell_adaptor<layout::linear_cell>>{
 private:
 	layout::directional_layout_specifier policy_{util::cache_layout_specifier_from_parent(
 		layout::directional_layout_specifier::identity(),
-		search_parent_layout_policy(true)
+		search_parent_direction(true)
 	)};
-	bool align_to_tail_{false};
-	layout::expand_policy expand_policy_{};
+	layout::justify justify_{};
+	std::optional<layout::justify> last_justify_;
+	layout::item_align alignment_{};
+	float gap_{}, line_gap_{};
+	bool wrap_{}, reverse_{};
+	template <typename T>
+	void change(T& field, T value){
+		if(util::try_modify(field, value)) notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+	}
+	layout::sizing sizing_{};
 
 public:
 	[[nodiscard]] inline sequence(scene& scene, elem* parent, const layout::directional_layout_specifier policy)
@@ -31,67 +31,67 @@ public:
 	}
 
 	[[nodiscard]] inline sequence(scene& scene, elem* parent)
-		: sequence(scene, parent, layout::directional_layout_specifier::fixed(layout::layout_policy::hori_major)){
+		: sequence(scene, parent, layout::directional_layout_specifier::fixed(layout::direction::vertical)){
 	}
 
+	void set_wrap(bool value){ change(wrap_, value); }
+	void set_wrap_reverse(bool value){ change(reverse_, value); }
+	void set_line_gap(float value){ change(line_gap_, std::max(value,0.f)); }
+	void set_gap(float value){ change(gap_, std::max(value,0.f)); }
+	void set_justify(layout::justify value){ change(justify_, value); }
+	void set_last_justify(std::optional<layout::justify> value){ change(last_justify_,value); }
+	void set_align_items(layout::item_align value){ change(alignment_,value); }
 protected:
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override;
+	struct entry {
+		adaptor_type* slot;
+		layout::allocation_item main;
+		float before{}, after{}, cross{};
+	};
+	virtual void select_entries(std::span<entry>& entries, math::vec2 available, float gap, bool arrange){}
+	entry measure_item(adaptor_type& slot, math::vec2 available) const;
+	math::vec2 flow(layout::constraints limits, bool arrange);
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override;
 
 public:
 	[[nodiscard]] inline layout::directional_layout_specifier get_layout_specifier() const noexcept{
 		return policy_;
 	}
 
-	inline void set_expand_policy(layout::expand_policy policy){
-		if(util::try_modify(expand_policy_, policy)){
-			notify_isolated_layout_changed();
+	void set_sizing(layout::sizing value){ change(sizing_,value); }
 
-			if(expand_policy_ == layout::expand_policy::passive){
-				layout_state.inherent_accept_mask -= propagate_mask::child;
-				layout_state.intercept_lower_to_isolated = true;
-			} else{
-				layout_state.inherent_accept_mask |= propagate_mask::child;
-				layout_state.intercept_lower_to_isolated = false;
-			}
-		}
-	}
-
-	inline void set_align_to_tail(bool align_to_tail){
-		if(util::try_modify(align_to_tail_, align_to_tail)){
-			notify_isolated_layout_changed();
-		}
-	}
-
-	[[nodiscard]] inline layout::layout_policy get_layout_policy() const noexcept override{
+	[[nodiscard]] inline layout::direction get_direction() const noexcept override{
 		return policy_.self();
 	}
 
-	[[nodiscard]] inline bool is_align_to_tail() const noexcept{
-		return align_to_tail_;
-	}
-
-	[[nodiscard]] inline layout::expand_policy get_expand_policy() const noexcept{
-		return expand_policy_;
+	[[nodiscard]] inline layout::sizing get_sizing() const noexcept{
+		return sizing_;
 	}
 
 	void layout_elem() override;
 
 protected:
-	inline bool set_layout_policy_impl(const layout::layout_policy_setting setting) override{
-		return util::update_layout_policy_setting(
+	inline bool set_direction_impl(const layout::direction_setting setting) override{
+		return util::update_direction_setting(
 			setting,
 			policy_,
-			[this]{ return util::layout_policy_or_none(search_parent_layout_policy(true)); },
-			[](const layout::layout_policy parent_policy, const layout::layout_specifier specifier){
+			[this]{ return util::direction_or_none(search_parent_direction(true)); },
+			[](const layout::direction parent_policy, const layout::layout_specifier specifier){
 				return layout::directional_layout_specifier{specifier}.cache_from(parent_policy);
 			},
-			[this](const layout::layout_policy policy){
+			[this](const layout::direction policy){
 				return policy_.cache_from(policy);
 			},
 			[this](const auto&){
-				notify_isolated_layout_changed();
+				notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
 			}
 		);
 	}
+};
+
+export struct row : sequence {
+	row(scene& s, elem* parent) : sequence(s,parent,layout::direction::horizontal) {}
+};
+export struct column : sequence {
+	column(scene& s, elem* parent) : sequence(s,parent,layout::direction::vertical) {}
 };
 }

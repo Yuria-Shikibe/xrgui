@@ -37,7 +37,7 @@ private:
 			sequence.set_layout_spec(layout::transpose_layout(get_layout_specifier()));
 			sequence.interactivity = interactivity_flag::children_only;
 			sequence.set_style();
-			sequence.set_expand_policy(layout::expand_policy::prefer);
+			sequence.set_sizing(layout::sizing::prefer);
 		}, layout::transpose_layout(get_layout_specifier()));
 		items[1] = std::move(default_content);
 	}
@@ -48,22 +48,22 @@ public:
 		requires (std::constructible_from<elem_ptr, scene&, elem*, Args&&...>)
 	[[nodiscard]] menu(
 		scene& scene, elem* parent,
-		layout::directional_layout_specifier layout_policy,
+		layout::directional_layout_specifier direction,
 		Args&&... args
 	)
-	: head_body(scene, parent, layout_policy){
+	: head_body(scene, parent, direction){
 		init(elem_ptr{scene, this, std::forward<Args>(args)...});
 	}
 
 	[[nodiscard]] menu(scene& scene, elem* parent)
-	: menu(scene, parent, layout::layout_policy::hori_major, std::in_place_type<elem>){
+	: menu(scene, parent, layout::direction::vertical, std::in_place_type<elem>){
 	}
 
 	[[nodiscard]] button_panel_type& get_button_pane() const{
 		return elem_cast<button_panel_type, true>(*items[0]);
 	}
 
-	layout::partial_mastering_cell& get_head_template_cell() const noexcept{
+	layout::linear_cell& get_head_template_cell() const noexcept{
 		return get_button_pane().get_elem().template_cell;
 	}
 
@@ -155,12 +155,12 @@ public:
 	}
 
 protected:
-	void on_layout_policy_changed(const layout::layout_policy layout_policy) override{
-		head_body::on_layout_policy_changed(layout_policy);
+	void on_direction_changed(const layout::direction direction) override{
+		head_body::on_direction_changed(direction);
 
-		const auto trsp = layout::transpose_layout(layout_policy);
-		elem_cast<button_panel_type, true>(*items[0]).propagate_layout_policy(trsp);
-		get_button_pane().get_elem().propagate_layout_policy(trsp);
+		const auto trsp = layout::transpose_layout(direction);
+		elem_cast<button_panel_type, true>(*items[0]).propagate_direction(trsp);
+		get_button_pane().get_elem().propagate_direction(trsp);
 	}
 
 	void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override{

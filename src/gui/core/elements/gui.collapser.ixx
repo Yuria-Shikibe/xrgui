@@ -53,19 +53,19 @@ public:
 
 	collapser_settings settings{};
 
-	[[nodiscard]] collapser(scene& scene, elem* parent, const layout::directional_layout_specifier layout_policy)
-	: head_body_base(scene, parent, layout_policy){
+	[[nodiscard]] collapser(scene& scene, elem* parent, const layout::directional_layout_specifier direction)
+	: head_body_base(scene, parent, direction){
 		interactivity = gui::interactivity_flag::enabled;
 		layout_state.intercept_lower_to_isolated = true;
-		item_size[0] = {layout::size_category::pending, 1};
-		item_size[1] = {layout::size_category::pending, 1};
+		item_size[0] = layout::content();
+		item_size[1] = layout::content();
 
 
 	}
 
 	[[nodiscard]] collapser(scene& scene, elem* parent)
 		: collapser(scene, parent, layout::directional_layout_specifier::fixed(
-			elem::search_layout_policy(parent, false).value_or(layout::layout_policy::hori_major)
+			elem::search_direction(parent, false).value_or(layout::direction::vertical)
 		)){
 	}
 
@@ -114,11 +114,8 @@ public:
 
 	void layout_elem() override{
 		elem::layout_elem();
-		layout_children(layout::expand_policy::passive);
+		layout_children(layout::sizing::assigned);
 
-		for(auto& item : items){
-			item->try_layout();
-		}
 	}
 
 	inline void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override{
@@ -177,28 +174,28 @@ public:
 	void record_draw_layer(draw_recorder& call_stack_builder) const override;
 
 protected:
-	void set_item_size(bool isContent, layout::stated_size size) override{
-		if(size.type == layout::size_category::passive){
-			throw layout::illegal_layout{"Passive is not allowd here"};
+	void set_item_size(bool isContent, layout::axis_size size) override{
+		if(size.growth > 0){
+			throw layout::illegal_layout{"An animated collapse needs a non-growing size"};
 		}
 
 		head_body_base::set_item_size(isContent, size);
 	}
 
-	std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override;
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override;
 
 
 	void set_children_src() const final{
-		auto [_, minor] = layout::get_vec_ptr(get_layout_policy());
+		auto [_, minor] = layout::get_vec_ptr(get_direction());
 
 		math::vec2 relOff{};
 
 		if(transpose_head_and_body_){
 			const auto sz = items[1]->extent();
-			relOff.*minor += (pad_ + sz.*minor) * get_interped_progress();
+			relOff.*minor += (pad_ * get_scaling().*minor + sz.*minor) * get_interped_progress();
 		}else{
 			const auto sz = items[0]->extent();
-			relOff.*minor += pad_ + sz.*minor;
+			relOff.*minor += pad_ * get_scaling().*minor + sz.*minor;
 		}
 
 		items[transpose_head_and_body_]->set_rel_pos({});

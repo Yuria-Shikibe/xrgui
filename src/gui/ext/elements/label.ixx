@@ -98,7 +98,7 @@ private:
 	text_render_cache render_cache_{};
 	text_transform_config transform_config_{};
 
-	layout::expand_policy expand_policy_{};
+	layout::sizing sizing_{};
 
 protected:
 	change_type change_mark_{};
@@ -123,12 +123,12 @@ public:
 		return text_color_scl.copy().mul_a((is_disabled() ? .5f : 1.f) * opacityScl);
 	}
 
-	[[nodiscard]] inline layout::expand_policy get_expand_policy() const noexcept{
-		return expand_policy_;
+	[[nodiscard]] inline layout::sizing get_sizing() const noexcept{
+		return sizing_;
 	}
 
-	inline void set_expand_policy(const layout::expand_policy expand_policy){
-		if(util::try_modify(expand_policy_, expand_policy)){
+	inline void set_sizing(const layout::sizing sizing){
+		if(util::try_modify(sizing_, sizing)){
 			notify_isolated_layout_changed();
 		}
 	}
@@ -254,8 +254,8 @@ protected:
 		return false;
 	}
 
-	inline std::optional<math::vec2> pre_acquire_size_impl(layout::optional_mastering_extent extent) override{
-		if(get_expand_policy() == layout::expand_policy::passive){
+	inline std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
+		if(get_sizing() == layout::sizing::assigned){
 			return std::nullopt;
 		}
 
@@ -290,7 +290,7 @@ protected:
 		}
 
 		const auto ext = extent.potential_extent().inf_to0();
-		return util::select_prefer_extent(get_expand_policy() == layout::expand_policy::prefer, ext,
+		return util::select_prefer_extent(get_sizing() == layout::sizing::prefer, ext,
 			get_prefer_content_extent());
 	}
 
