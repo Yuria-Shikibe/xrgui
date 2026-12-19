@@ -10,10 +10,6 @@ module;
 #include <mo_yanxi/adapted_attributes.hpp>
 #include <mo_yanxi/enum_operator_gen.hpp>
 
-#ifndef XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE
-#include <msdfgen/msdfgen-ext.h>
-#endif
-
 
 export module mo_yanxi.font;
 
@@ -22,12 +18,7 @@ import mo_yanxi.math.vector2;
 import mo_yanxi.graphic.msdf;
 import mo_yanxi.handle_wrapper;
 import mo_yanxi.concurrent.guard;
-import mo_yanxi.msdf_adaptor;
 import mo_yanxi.log;
-
-#ifdef XRGUI_FUCK_MSVC_INCLUDE_CPP_HEADER_IN_MODULE
-import <msdfgen/msdfgen-ext.h>;
-#endif
 
 import std;
 export import mo_yanxi.referenced_ptr;
@@ -213,7 +204,7 @@ export struct font_face_meta;
 namespace mo_yanxi::graphic::msdf{
 
 struct msdf_glyph_generator_base{
-	// The loader replaces meta with a face owned exclusively by its CPU worker.
+	// The loader replaces meta with a FreeType face owned exclusively by its CPU worker.
 	union{
 		/**
 		 * @brief specify on create
@@ -225,7 +216,7 @@ struct msdf_glyph_generator_base{
 		 *
 		 * active member during glyph load
 		 */
-		msdfgen::FontHandle* msdf_face;
+		FT_Face ft_face;
 	};
 
 	unsigned font_w{};
@@ -240,35 +231,38 @@ struct msdf_glyph_generator_base{
 
 export
 struct msdf_glyph_generator_crop : msdf_glyph_generator_base{
-	msdfgen::GlyphIndex code{};
+	font::glyph_index_t code{};
 
-	[[nodiscard]] msdf_glyph_generator_crop(const msdf_glyph_generator_base& base, msdfgen::GlyphIndex code)
+	[[nodiscard]] msdf_glyph_generator_crop(const msdf_glyph_generator_base& base, const font::glyph_index_t code)
 	: msdf_glyph_generator_base{base}, code(code){
 	}
 
-    template<class Allocator>
-    void write_into(std::span<std::byte> output, unsigned w, unsigned h, unsigned level, std::vector<float, Allocator>& scratch) const {
-        const auto scale = 1u << level;
-        auto b = static_cast<unsigned>(border) / scale;
-        if (b * 2 >= w || b * 2 >= h) b = 0;
-        write_glyph_into(output, w, h, msdf_face, code, b, double(font_w) / scale, double(font_h) / scale, range / scale, scratch);
-    }
-	bitmap operator()(const unsigned w, const unsigned h, const unsigned mip_lv) const{
-		auto scl = 1 << mip_lv;
-		auto b = border / scl;
-		if(b * 2 >= w || b * 2 >= h){
-			b = 0;
-		}
-		return load_glyph(msdf_face, code, w - b * 2, h - b * 2, b,
-			static_cast<double>(font_w) / static_cast<double>(scl),
-			static_cast<double>(font_h) / static_cast<double>(scl), range / static_cast<double>(scl));
-	};
+	void append_gpu_job(
+		gpu_batch_builder& batch,
+		const std::uint32_t dst_x,
+		const std::uint32_t dst_y,
+		const std::uint32_t w,
+		const std::uint32_t h,
+		const std::uint32_t padded_w,
+		const std::uint32_t padded_h,
+		const std::uint32_t level,
+		const std::array<std::byte, 4> padding_rgba = {}) const{
+		const auto scale = 1u << level;
+		auto b = static_cast<std::uint32_t>(border) / scale;
+		if(b * 2 >= w || b * 2 >= h) b = 0;
+		append_glyph_gpu_job(
+			batch, ft_face, code, dst_x, dst_y, w, h, padded_w, padded_h, b,
+			static_cast<double>(font_w) / static_cast<double>(scale),
+			static_cast<double>(font_h) / static_cast<double>(scale),
+			range / static_cast<double>(scale),
+			field_mode::msdf, padding_rgba);
+	}
 };
 
 export
 struct msdf_glyph_generator : msdf_glyph_generator_base{
 	[[nodiscard]] msdf_glyph_generator_crop crop(unsigned code) const noexcept{
-		msdf_glyph_generator_crop rst {*this, msdfgen::GlyphIndex{code}};
+		msdf_glyph_generator_crop rst {*this, code};
 		return rst;
 	}
 };
@@ -539,39 +533,6 @@ export struct styled_font_face_view {
 
 	constexpr explicit operator bool() const noexcept {
 		return static_cast<bool>(view);
-	}
-};
-
-export struct msdf_handle_wrapper{
-	font_face_handle handle{};
-	msdfgen::FontHandle* msdf_handle{};
-
-	[[nodiscard]] msdf_handle_wrapper(font_face_handle&& handle)
-		: handle(std::move(handle)), msdf_handle(adopt_msdfgen_hld_and_fuck_msvc(this->handle.get())){
-	}
-
-	msdf_handle_wrapper(msdf_handle_wrapper&& other) noexcept
-		: handle{std::move(other.handle)},
-		  msdf_handle{std::exchange(other.msdf_handle, {})}{
-	}
-
-	msdf_handle_wrapper& operator=(msdf_handle_wrapper&& other) noexcept{
-		if(this == &other) return *this;
-		clear_();
-		handle = std::move(other.handle);
-		msdf_handle = std::exchange(other.msdf_handle, {});
-		return *this;
-	}
-
-	~msdf_handle_wrapper(){
-		clear_();
-	}
-
-private:
-	void clear_() noexcept{
-		if(msdf_handle){
-			msdfgen::destroyFont(msdf_handle);
-		}
 	}
 };
 

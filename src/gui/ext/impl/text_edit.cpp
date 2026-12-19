@@ -159,202 +159,65 @@ void text_edit::update_caret_cache(){
 		return;
 	}
 
-	bool has_sel = !has_active_ime_composition() && caret.has_region();
-	auto ordered = caret.get_ordered();
-	auto text_u32 = get_layout_text();
-
-	bool caret_found = false;
-	math::vec2 final_caret_pos{};
-	math::vec2 final_caret_ext{};
-
-	std::size_t next_line_start_idx = 0;
-
-	bool sel_started = false;
-	float first_min_x = 0.f, first_top_y = 0.f, first_bottom_y = 0.f;
-	float last_max_x = 0.f, last_top_y = 0.f, last_bottom_y = 0.f;
-	float global_min_x = 0.0f;
-	float global_max_x = glyph_layout_.extent.x;
-	std::size_t first_line_idx = 0;
-	std::size_t last_line_idx = 0;
-
-	for(std::size_t line_idx = 0; line_idx < glyph_layout_.lines.size(); ++line_idx){
-		const auto& line = glyph_layout_.lines[line_idx];
-		auto align_res = line.calculate_alignment(glyph_layout_.extent, render_cache_.get_line_align(),
-		                                          glyph_layout_.direction);
-		math::vec2 line_src = align_res.start_pos;
-
-		float line_height = line.rect.ascender + line.rect.descender;
-		float line_top_y = -line.rect.ascender;
-
-		if(line_height < 0.1f){
-			line_height = fallback_height;
-			line_top_y = -fallback_height * 0.8f;
-		}
-
-		std::size_t line_start_idx = next_line_start_idx;
-		std::size_t line_end_idx = line_start_idx;
-
-		if(line.cluster_range.size > 0){
-			line_start_idx = glyph_layout_.clusters[line.cluster_range.pos].cluster_index;
-			const auto& last_cluster = glyph_layout_.clusters[line.cluster_range.pos + line.cluster_range.size - 1];
-			line_end_idx = last_cluster.cluster_index + last_cluster.cluster_span;
-		}
-		next_line_start_idx = line_end_idx;
-
-		if(has_sel){
-			bool line_has_sel = false;
-			float sel_min_x = std::numeric_limits<float>::max();
-			float sel_max_x = std::numeric_limits<float>::lowest();
-			bool extend_to_edge = false;
-
-			if(line.cluster_range.size == 0){
-				if(ordered.src <= line_start_idx && ordered.dst > line_start_idx){
-					line_has_sel = true;
-					sel_min_x = 0.0f;
-					sel_max_x = 8.0f;
-					extend_to_edge = true;
-				}
-			} else{
-				for(std::size_t i = 0; i < line.cluster_range.size; ++i){
-					const auto& cluster = glyph_layout_.clusters[line.cluster_range.pos + i];
-					if(cluster.cluster_index >= ordered.src && cluster.cluster_index < ordered.dst){
-						line_has_sel = true;
-						sel_min_x = std::min(sel_min_x, cluster.logical_rect.vert_00().x);
-						sel_max_x = std::max(sel_max_x, cluster.logical_rect.vert_11().x);
-
-						if(cluster.cluster_index < text_u32.size() && (text_u32[cluster.cluster_index] == U'\n' ||
-							text_u32[cluster.cluster_index] == U'\r')){
-							extend_to_edge = true;
-						}
-					}
-				}
-
-				if(ordered.dst >= next_line_start_idx && ordered.dst > line_start_idx){
-					extend_to_edge = true;
-				}
+	const bool has_sel = !has_active_ime_composition() && caret.has_region();
+	const auto ordered = caret.get_ordered();
+	const auto dir = glyph_layout_.direction;
+	const bool vertical = dir == typesetting::layout_direction::ttb || dir == typesetting::layout_direction::btt;
+	const bool reversed = dir == typesetting::layout_direction::rtl || dir == typesetting::layout_direction::btt;
+	const float width = vertical ? glyph_layout_.extent.y : glyph_layout_.extent.x;
+	auto axes = [vertical](float major, float minor){
+		return vertical ? math::vec2{minor, major} : math::vec2{major, minor};
+	};
+	auto rect = [&](float from, float to, float top, float bottom){
+		return math::frect{tags::from_vertex, axes(std::min(from,to), top), axes(std::max(from,to), bottom)};
+	};
+	// Rectangles for the first selected line, intervening full lines and the final line.
+	struct selection { float start, end, top, bottom; };
+	std::optional<selection> first, last;
+	unsigned next_index = 0;
+	bool found = false;
+	for(const auto& line : glyph_layout_.lines){
+		const auto aligned = line.calculate_alignment(glyph_layout_.extent, render_cache_.get_line_align(), dir);
+		const auto baseline = vertical ? aligned.start_pos.x : aligned.start_pos.y;
+		const float top = baseline - line.rect.ascender;
+		const float bottom = baseline + line.rect.descender;
+		const auto clusters = std::span{glyph_layout_.clusters}.subspan(line.cluster_range.pos, line.cluster_range.size);
+		const auto start = clusters.empty() ? next_index : clusters.front().cluster_index;
+		const auto end = clusters.empty() ? start : clusters.back().cluster_index + clusters.back().cluster_span;
+		next_index = end;
+		auto position = [&](unsigned index){
+			for(const auto& c : clusters){
+				if(index < c.cluster_index + c.cluster_span) return aligned.caret_position(c, index, dir);
 			}
-
-			if(line_has_sel){
-				float abs_min_x = line_src.x + sel_min_x;
-				float abs_max_x = line_src.x + sel_max_x;
-				float abs_top_y = line_src.y + line_top_y;
-				float abs_bottom_y = line_src.y + line_top_y + line_height;
-
-				if(extend_to_edge){
-					float layout_right_edge = glyph_layout_.extent.x;
-					abs_max_x = std::max({abs_max_x, layout_right_edge, abs_min_x + 8.0f});
-				}
-
-				if(!sel_started){
-					sel_started = true;
-					first_line_idx = line_idx;
-					first_min_x = abs_min_x;
-					first_top_y = abs_top_y;
-					first_bottom_y = abs_bottom_y;
-				}
-
-				last_line_idx = line_idx;
-				last_max_x = abs_max_x;
-				last_top_y = abs_top_y;
-				last_bottom_y = abs_bottom_y;
+			if(!clusters.empty()) return aligned.caret_position(clusters.back(), end, dir);
+			return vertical ? aligned.start_pos.y : aligned.start_pos.x;
+		};
+		if((caret.dst >= start && caret.dst < end) || &line == &glyph_layout_.lines.back()){
+			if(!found){
+				const auto pos = position(caret.dst);
+				caret_cache_.caret_rect_ = rect(pos, pos + 2.f, top, bottom);
+				found = true;
 			}
 		}
-
-		if(!caret_found){
-			for(std::size_t i = 0; i < line.cluster_range.size; ++i){
-				const auto& cluster = glyph_layout_.clusters[line.cluster_range.pos + i];
-
-				if(caret.dst >= cluster.cluster_index && caret.dst < cluster.cluster_index + cluster.cluster_span){
-					final_caret_ext = {2.0f, line_height};
-
-					float span_ratio = 0.0f;
-					if(cluster.cluster_span > 1){
-						span_ratio = static_cast<float>(caret.dst - cluster.cluster_index) / static_cast<float>(cluster.
-							cluster_span);
-					}
-
-					float left_x = cluster.logical_rect.vert_00().x;
-					float right_x = cluster.logical_rect.vert_11().x;
-					float target_x = left_x + (right_x - left_x) * span_ratio;
-
-					final_caret_pos = line_src + math::vec2{target_x, line_top_y};
-					caret_found = true;
-					break;
-				}
-			}
-
-			if(!caret_found && caret.dst == line_end_idx){
-				bool is_last_line = (line_idx == glyph_layout_.lines.size() - 1);
-				bool ends_with_newline = (caret.dst > 0 && caret.dst <= text_u32.size() && text_u32[caret.dst - 1] ==
-					U'\n');
-
-				if(line.cluster_range.size == 0){
-					final_caret_ext = {2.0f, line_height};
-					final_caret_pos = line_src + math::vec2{0.0f, line_top_y};
-					caret_found = true;
-				} else if(is_last_line || !ends_with_newline){
-					const auto& last_cluster = glyph_layout_.clusters[line.cluster_range.pos + line.cluster_range.size -
-						1];
-					final_caret_ext = {2.0f, line_height};
-					final_caret_pos = line_src + math::vec2{last_cluster.logical_rect.get_end_x(), line_top_y};
-					caret_found = true;
-				}
-			}
+		if(has_sel && ordered.src < end && ordered.dst > start){
+			const float a = ordered.src < start ? (reversed ? width : 0.f) : position(ordered.src);
+			const bool through = ordered.dst > end || (ordered.dst == end && end && end <= get_layout_text().size() &&
+				(get_layout_text()[end-1] == U'\n' || get_layout_text()[end-1] == U'\r'));
+			float b = through ? (reversed ? 0.f : width) : position(ordered.dst);
+			if(through && a == b) b += reversed ? -8.f : 8.f;
+			if(!first) first = selection{a,b,top,bottom};
+			else last = selection{a,b,top,bottom};
 		}
 	}
-
-	if(sel_started){
-		if(first_line_idx == last_line_idx){
-			caret_cache_.selection_rects_[0] = math::frect{
-					tags::from_vertex,
-					{first_min_x, first_top_y},
-					{last_max_x, last_bottom_y}
-				};
-			caret_cache_.selection_rect_count_ = 1;
-		} else{
-			caret_cache_.selection_rects_[0] = math::frect{
-					tags::from_vertex,
-					{first_min_x, first_top_y},
-					{global_max_x, first_bottom_y}
-				};
-			caret_cache_.selection_rect_count_ = 1;
-
-			if(last_top_y > first_bottom_y){
-				caret_cache_.selection_rects_[1] = math::frect{
-						tags::from_vertex,
-						{global_min_x, first_bottom_y},
-						{global_max_x, last_top_y}
-					};
-				caret_cache_.selection_rect_count_ = 2;
-			}
-
-			caret_cache_.selection_rects_[caret_cache_.selection_rect_count_] = math::frect{
-					tags::from_vertex,
-					{global_min_x, last_top_y},
-					{last_max_x, last_bottom_y}
-				};
-			caret_cache_.selection_rect_count_++;
-		}
-	}
-
-	if(caret_found){
-		caret_cache_.caret_rect_ = math::frect{
-				tags::from_extent,
-				final_caret_pos,
-				final_caret_ext
-			};
-	} else{
-		caret_cache_.caret_rect_ = math::frect{
-				tags::from_extent,
-				{0.0f, -fallback_height * 0.8f},
-				{2.0f, fallback_height}
-			};
+	auto append = [&](selection part){
+		caret_cache_.selection_rects_[caret_cache_.selection_rect_count_++] = rect(part.start, part.end, part.top, part.bottom);
+	};
+	if(first) append(*first);
+	if(last){
+		if(last->top > first->bottom) append({0.f, width, first->bottom, last->top});
+		append(*last);
 	}
 }
-
-
-
-
 
 bool text_edit::resize_impl(const math::vec2 size){
 	if(elem::resize_impl(size)){

@@ -83,7 +83,6 @@ if not is_host_project then
     target_end()
 end
 
-add_requires("msdfgen", { configs = { openmp = true, extensions = true } })
 add_requires("freetype")
 add_requires("harfbuzz", { configs = { cxflags = "-DHB_NO_MT" } })
 add_requires("nanosvg", "spirv-reflect", "gtl", "glfw", "miniaudio")
@@ -212,21 +211,31 @@ end
 target("xrgui.foundation")
     shared_target()
     add_deps("mo_yanxi.utility", {public=true})
-    add_packages("msdfgen", "freetype", "nanosvg", {public=true})
+    add_packages("freetype", "nanosvg", {public=true})
     add_includedirs(path.join(magic_enum_dir, "include"), {public=true})
     add_files(path.join(magic_enum_dir, "module/magic_enum.cppm"), {public=true})
     if is_plat("windows") then add_syslinks("ole32", {public=true}) end
-    for _, unit in ipairs({"graphic/color", "graphic/image/graphic.bitmap", "io.image", "graphic/msdf",
-                            "font/adaptor", "font/font", "log/log", "platform/platform", "platform/thread"}) do
+    for _, unit in ipairs({"graphic/color", "graphic/image/graphic.bitmap", "io.image",
+                            "graphic/msdf/core", "graphic/msdf/geometry", "graphic/msdf/coloring",
+                            "graphic/msdf/freetype", "graphic/msdf/gpu_pack", "graphic/msdf",
+                            "font/font", "log/log", "platform/platform", "platform/thread"}) do
         local base = path.join(current_dir, "src", unit)
         add_files(base .. ".ixx", {public=true})
         if os.isfile(base .. ".cpp") then add_files(base .. ".cpp") end
     end
 target_end()
 
+target("xrgui.msdf.gpu")
+    shared_target()
+    add_deps("xrgui.foundation", "mo_yanxi.vulkan_wrapper", {public=true})
+    add_defines('MO_YANXI_MSDF_SPV_DIR="' .. path.join(current_dir, "properties/assets/shader/spv"):gsub("\\", "/") .. '"')
+    add_files("src/graphic/msdf/gpu.ixx", {public=true})
+    add_files("src/graphic/msdf/gpu.cpp")
+target_end()
+
 target("xrgui.atlas")
     shared_target()
-    add_deps("xrgui.foundation", "xrgui.image_storage", "xrgui.graphic.types", {public=true})
+    add_deps("xrgui.foundation", "xrgui.msdf.gpu", "xrgui.image_storage", "xrgui.graphic.types", {public=true})
     add_packages("gtl", {public=true})
     add_files("src/graphic/image/image_atlas*.ixx", "src/graphic/image/image_region*.ixx", {public=true})
     add_files("src/graphic/image/image_atlas*.cpp")
@@ -242,7 +251,7 @@ target("xrgui.gui")
         add_files("src/" .. dir .. "/**.ixx", {public=true})
         if #os.files(path.join(current_dir,"src",dir,"**.cpp")) > 0 then add_files("src/" .. dir .. "/**.cpp") end
     end
-    remove_files("src/font/adaptor.ixx", "src/font/font.ixx", "src/font/font.cpp","src/graphic/instruction_draw/batch.backend.ixx")
+    remove_files("src/font/font.ixx", "src/font/font.cpp","src/graphic/instruction_draw/batch.backend.ixx")
     add_files("src/*.ixx","src/platform/memory.ixx","src/platform/glfw.ixx","src/platform/font.ixx","src/graphic/hlsl_alias.ixx","src/graphic/gradient.ixx","src/graphic/camera2.ixx","src/graphic/grid_generator.ixx", {public=true})
     remove_files("src/io.image.ixx")
     add_files("gui.config/default/style/**.ixx", "gui.config/default/example.constants.ixx","gui.config/default/gui.assets.ixx", {public=true})

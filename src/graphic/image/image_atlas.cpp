@@ -15,10 +15,14 @@ mip_slice prepared_image_upload::mip(unsigned level) const noexcept {
     for (unsigned current = 0; current <= level; ++current) {
         result.offset += result.size;
         result.extent = {std::max(1u, footprint.x >> current), std::max(1u, footprint.y >> current)};
-        result.size = std::size_t(result.extent.x) * result.extent.y * 4;
-        if (current >= provided_mips)
-            result.size -= std::size_t(std::max(1u, source.region.width() >> current)) *
-                           std::max(1u, source.region.height() >> current) * 4;
+        if (is_gpu_msdf && current < provided_mips) {
+            result.size = 0;
+        } else {
+            result.size = std::size_t(result.extent.x) * result.extent.y * 4;
+            if (current >= provided_mips)
+                result.size -= std::size_t(std::max(1u, source.region.width() >> current)) *
+                               std::max(1u, source.region.height() >> current) * 4;
+        }
     }
     return result;
 }
@@ -237,34 +241,22 @@ async_image_loader::async_image_loader(std::pmr::memory_resource *memory, vk::co
         throw;
     }
 }
-// Optional disk cache for repeated inspection runs. Cache raw pixels before
-// page padding, so atlas placement and allocation order cannot affect the key.
-static std::filesystem::path glyph_cache_path(const sdf_load &load, const msdf::msdf_glyph_generator_crop &glyph) {
-#ifdef _WIN32
-    const auto *dir = _wgetenv(L"XRGUI_GLYPH_CACHE");
-#else
-    const auto *dir = std::getenv("XRGUI_GLYPH_CACHE");
-#endif
-    if (!dir || !*dir) return {};
-    thread_local referenced_ptr<const font::font_face_meta> last;
-    thread_local std::size_t signature{};
-    if (last.get() != load.font_meta.get()) {
-        last = load.font_meta;
-        auto data = last->data();
-        signature = std::hash<std::string_view>{}({reinterpret_cast<const char *>(data.data()), data.size()});
-    }
-    return std::filesystem::path(dir) / std::format("v1-{:x}-{}-{}-{}-{}-{}", signature,
-        glyph.code.getIndex(), glyph.font_w, glyph.font_h, glyph.border, glyph.range);
-}
-
 void async_image_loader::prepare(prepared_image_upload &result, unsigned index) {
-    std::filesystem::path cache_path;
     auto &source = result.source;
+    const auto &padding = source.allocation->page->padding;
+    const auto fill = [&](std::span<std::byte> bytes) {
+        if (bytes.empty()) return;
+        if (padding == std::array<std::byte, 4>{})
+            std::memset(bytes.data(), 0, bytes.size());
+        else
+            for (std::size_t at = 0; at < bytes.size(); at += 4)
+                std::memcpy(bytes.data() + at, padding.data(), 4);
+    };
+
     if (auto *sdf = std::get_if<sdf_load>(&source.desc.raw)) {
         if (auto *glyph = std::get_if<msdf::msdf_glyph_generator_crop>(&sdf->generator)) {
             if (!sdf->font_meta)
                 throw bad_image_asset{};
-            cache_path = glyph_cache_path(*sdf, *glyph);
             auto &cache = workers_[index]->font_cache;
             auto *cached = cache.get(sdf->font_meta.get());
             if (!cached) {
@@ -272,9 +264,40 @@ void async_image_loader::prepare(prepared_image_upload &result, unsigned index) 
                               async_image_loader_cpu_worker::face_entry{sdf->font_meta});
                 cached = cache.get(sdf->font_meta.get());
             }
-            glyph->msdf_face = cached->face.msdf_handle;
+            glyph->ft_face = cached->face.get();
         }
+
+        result.msdf_mips.resize(result.provided_mips);
+        result.pixels.resize(result.bytes);
+        for (unsigned level = 0; level < result.source.mip_level; ++level) {
+            if (stop_requested())
+                throw image_loader_stopped{};
+            const auto slice = result.mip(level);
+            if (level < result.provided_mips) {
+                const auto dst_x = source.region.src.x >> level;
+                const auto dst_y = source.region.src.y >> level;
+                const auto width = std::max(1u, source.region.width() >> level);
+                const auto height = std::max(1u, source.region.height() >> level);
+                auto &mip_batch = result.msdf_mips[level];
+                mip_batch.clear();
+                std::visit(
+                    [&](auto &gen) {
+                        if constexpr (std::same_as<std::remove_cvref_t<decltype(gen)>, msdf::msdf_generator>) {
+                            gen.mode = sdf->mode;
+                        }
+                        gen.append_gpu_job(mip_batch, dst_x, dst_y, width, height,
+                                           slice.extent.x, slice.extent.y, level, padding);
+                    },
+                    sdf->generator);
+            } else {
+                auto output = std::span{result.pixels}.subspan(slice.offset, slice.size);
+                fill(output);
+            }
+        }
+        source.desc = {};
+        return;
     }
+
     result.pixels.resize(result.bytes);
     for (unsigned level = 0; level < result.source.mip_level; ++level) {
         if (stop_requested())
@@ -283,38 +306,9 @@ void async_image_loader::prepare(prepared_image_upload &result, unsigned index) 
         auto output = std::span{result.pixels}.subspan(slice.offset, slice.size);
         const auto width = std::max(1u, source.region.width() >> level);
         const auto height = std::max(1u, source.region.height() >> level);
-        const auto &padding = source.allocation->page->padding;
-        const auto fill = [&](std::span<std::byte> bytes) {
-            if (padding == std::array<std::byte, 4>{})
-                std::memset(bytes.data(), 0, bytes.size());
-            else
-                for (std::size_t at = 0; at < bytes.size(); at += 4)
-                    std::memcpy(bytes.data() + at, padding.data(), 4);
-        };
         if (level < result.provided_mips) {
             auto pixels = output.first(std::size_t(width) * height * 4);
-            std::filesystem::path file;
-            bool loaded = false;
-            if (!cache_path.empty()) {
-                file = cache_path;
-                file += std::format("-{}-{}x{}.rgba", level, width, height);
-                std::ifstream in(file, std::ios::binary);
-                loaded = bool(in.read(reinterpret_cast<char *>(pixels.data()), pixels.size()));
-            }
-            if (!loaded) {
-                source.desc.write_into(pixels, width, height, level, workers_[index]->scratch);
-                if (!file.empty()) {
-                    auto temp = file;
-                    temp += std::format(".{}.tmp", std::hash<std::thread::id>{}(std::this_thread::get_id()));
-                    std::ofstream out(temp, std::ios::binary);
-                    out.write(reinterpret_cast<const char *>(pixels.data()), pixels.size());
-                    out.close();
-                    std::error_code ec;
-                    if (out) std::filesystem::rename(temp, file, ec);
-                    if (!out || ec) std::filesystem::remove(temp, ec);
-                }
-            }
-            // Expand rows backwards in-place; no per-mip bitmap or scratch copy.
+            source.desc.write_into(pixels, width, height, level);
             for (unsigned row = height; row-- > 0;) {
                 auto line =
                     output.subspan(std::size_t(row) * slice.extent.x * 4, std::size_t(slice.extent.x) * 4);
@@ -324,11 +318,11 @@ void async_image_loader::prepare(prepared_image_upload &result, unsigned index) 
                 fill(line.subspan(std::size_t(width) * 4));
             }
             fill(output.subspan(std::size_t(height) * slice.extent.x * 4));
-        } else
-            fill(output); // Clear reused padding, then GPU blits fill the interior.
+        } else {
+            fill(output);
+        }
     }
     source.desc = {};
-    workers_[index]->trim_scratch();
 }
 void async_image_loader::cpu_work(unsigned index) noexcept {
     for (;;) {
@@ -342,6 +336,7 @@ void async_image_loader::cpu_work(unsigned index) noexcept {
         }
         try {
             const auto &source = item->source;
+            item->is_gpu_msdf = std::holds_alternative<sdf_load>(source.desc.raw);
             item->provided_mips = std::min(source.mip_level, source.desc.get_prov_levels());
             if (!item->provided_mips || source.mip_level > max_mip_levels_)
                 throw bad_image_asset{};
@@ -351,16 +346,17 @@ void async_image_loader::cpu_work(unsigned index) noexcept {
                 throw bad_image_asset{};
             const auto last = item->mip(source.mip_level - 1);
             const auto bytes = last.offset + last.size;
-            if (!bytes)
+            if (!bytes && !item->is_gpu_msdf)
                 throw bad_image_asset{};
-            reserve_budget(bytes);
-            item->bytes = bytes;
+            if (bytes) {
+                reserve_budget(bytes);
+                item->bytes = bytes;
+            }
             prepare(*item, index);
             prepared_.push(item);
             gpu_event_.notify();
         } catch (...) {
             auto error = std::current_exception();
-            workers_[index]->trim_scratch();
             auto status = image_load_status::failed;
             try {
                 std::rethrow_exception(error);

@@ -283,6 +283,28 @@ public:
 		return (content_local_pos.x >= min_ext.x && content_local_pos.x <= max_ext.x) || (content_local_pos.y >= min_ext.y && content_local_pos.y <= max_ext.y);
 	}
 
+	style::cursor_style get_cursor_type(math::vec2 cursor_pos_at_content_local) const noexcept override{
+		if(is_disabled()) return elem::get_cursor_type(cursor_pos_at_content_local);
+		const bool hori = is_hori_scroll_enabled();
+		const bool vert = is_vert_scroll_enabled();
+		if(!hori && !vert) return elem::get_cursor_type(cursor_pos_at_content_local);
+
+		if(scroll_bar_dragging_ || is_pos_in_bar_section(cursor_pos_at_content_local)){
+			style::cursor_style rst{style::cursor_type::drag};
+			if(hori){
+				rst.push_dcor(style::cursor_decoration_type::to_left);
+				rst.push_dcor(style::cursor_decoration_type::to_right);
+			}
+			if(vert){
+				rst.push_dcor(style::cursor_decoration_type::to_up);
+				rst.push_dcor(style::cursor_decoration_type::to_down);
+			}
+			return rst;
+		}
+		if(hori && vert) return {style::cursor_type::scroll};
+		return {hori ? style::cursor_type::scroll_hori : style::cursor_type::scroll_vert};
+	}
+
 protected:
 	[[nodiscard]] bool is_scroll_bar_drag_hit(math::vec2 elem_local_pos) const noexcept{
 		if(!(is_hori_scroll_enabled() || is_vert_scroll_enabled())){

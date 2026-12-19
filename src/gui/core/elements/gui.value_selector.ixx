@@ -93,6 +93,11 @@ public:
 		ctx.consume(*this);
 	}
 
+	style::cursor_style get_cursor_type(math::vec2 cursor_pos_at_content_local) const noexcept override{
+		if(this->is_disabled()) return base_type::get_cursor_type(cursor_pos_at_content_local);
+		return {style::cursor_type::clickable};
+	}
+
 	void on_wheel(events::event_context& ctx, const events::wheel_event& event) override{
 		if(!ctx.is_target_or_bubble_phase()) return;
 		if(event.delta.y > 0)incr_selected_value();

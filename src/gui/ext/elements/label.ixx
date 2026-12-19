@@ -158,7 +158,7 @@ public:
 
 	inline void set_line_align(typesetting::line_alignment line_alignment){
 		if(render_cache_.set_line_align(line_alignment)){
-			render_cache_.update_buffer(glyph_layout_, layout_config_.direction);
+			render_cache_.update_buffer(glyph_layout_);
 		}
 	}
 

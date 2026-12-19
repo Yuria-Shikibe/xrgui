@@ -123,6 +123,11 @@ public:
 		ctx.consume(*this);
 	}
 
+	style::cursor_style get_cursor_type(math::vec2 cursor_pos_at_content_local) const noexcept override{
+		if(this->is_disabled()) return base_type::get_cursor_type(cursor_pos_at_content_local);
+		return {style::cursor_type::clickable};
+	}
+
 	void set_button_callback(callback_type&& func){
 		callback = std::move(func);
 	}

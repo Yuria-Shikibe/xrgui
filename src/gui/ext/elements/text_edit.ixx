@@ -275,6 +275,7 @@ public:
 	void set_line_align(typesetting::line_alignment align){
 		if(render_cache_.set_line_align(align)){
 			render_cache_.update_buffer(glyph_layout_);
+			update_caret_cache();
 		}
 	}
 #pragma endregion

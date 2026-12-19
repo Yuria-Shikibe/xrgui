@@ -51,13 +51,20 @@ void async_image_loader::allocate(texture_allocation_request &request) {
 }
 void async_image_loader::upload(std::span<prepared_image_upload *> items) {
     std::size_t bytes{};
-    for (auto *item : items)
+    bool has_gpu_msdf = false;
+    unsigned max_msdf_mips = 0;
+    for (auto *item : items) {
         bytes += item->bytes;
+        if (item->is_gpu_msdf) {
+            has_gpu_msdf = true;
+            max_msdf_mips = std::max(max_msdf_mips, item->provided_mips);
+        }
+    }
     try {
         while (submitted_batches_ - collected_batches_ >= max_inflight_)
             collect(true);
         auto &batch = batches_[submitted_batches_ % max_inflight_];
-        if (!batch.staging || batch.staging->get_size() < bytes) {
+        if (bytes > 0 && (!batch.staging || batch.staging->get_size() < bytes)) {
             const auto capacity = (bytes + 255) & ~std::size_t{255};
             while (staging_bytes_ + capacity > staging_budget_ && submitted_batches_ != collected_batches_)
                 collect(true);
@@ -71,6 +78,9 @@ void async_image_loader::upload(std::span<prepared_image_upload *> items) {
             staging_bytes_ += batch.staging->get_size();
             peak(staging_peak_, staging_bytes_);
         }
+        if (has_gpu_msdf && !msdf_pipeline_) {
+            msdf_pipeline_.emplace(submission_.device, allocator_, mo_yanxi::msdf::load_msdf_spirv_set());
+        }
         batch.command.reset();
         batch.fence.reset();
         const auto &first = items.front()->source;
@@ -80,8 +90,12 @@ void async_image_loader::upload(std::span<prepared_image_upload *> items) {
         std::size_t copy_count{};
         VkDeviceSize offset{};
         for (auto *item : items) {
-            std::memcpy(batch.staging->get_mapped_ptr() + offset, item->pixels.data(), item->bytes);
+            if (item->bytes > 0) {
+                std::memcpy(batch.staging->get_mapped_ptr() + offset, item->pixels.data(), item->bytes);
+            }
             for (unsigned level = 0; level < item->source.mip_level; ++level) {
+                if (item->is_gpu_msdf && level < item->provided_mips)
+                    continue;
                 const auto slice = item->mip(level);
                 const auto x = static_cast<int>(item->source.region.src.x >> level),
                            y = static_cast<int>(item->source.region.src.y >> level);
@@ -95,8 +109,6 @@ void async_image_loader::upload(std::span<prepared_image_upload *> items) {
                                             {x, y, 0},
                                             {slice.extent.x, slice.extent.y, 1}};
                 } else {
-                    // Only upload the two padding strips; the GPU generates the
-                    // interior. This also avoids a copy/blit write-after-write.
                     if (slice.extent.x > width)
                         copies[copy_count++] = {offset + slice.offset,
                                                 0,
@@ -116,18 +128,54 @@ void async_image_loader::upload(std::span<prepared_image_upload *> items) {
             }
             offset += item->bytes;
         }
-        batch.staging->flush();
+        if (bytes > 0) {
+            batch.staging->flush();
+        }
         {
             vk::scoped_recorder recorder{batch.command};
             vk::diagnostics::recording_scope gpu_recording{[&] { return submission_.device; }, batch.command, [] { return "Image atlas upload"; }};
-            vk::cmd::memory_barrier(
-                batch.command, image,
-                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1});
-            {
+
+            if (has_gpu_msdf) {
+                vk::cmd::memory_barrier(
+                    batch.command, image,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                    {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1});
+
+                vk::diagnostics::label_scope msdf_label{batch.command, [] { return "GPU MSDF compute batch"; }};
+                mo_yanxi::msdf::gpu_batch_builder merged;
+                for (unsigned level = 0; level < max_msdf_mips; ++level) {
+                    merged.clear();
+                    for (auto *item : items) {
+                        if (item->is_gpu_msdf && level < item->msdf_mips.size()) {
+                            merged.append_batch(item->msdf_mips[level]);
+                        }
+                    }
+                    if (!merged.empty()) {
+                        const VkImageView view = first.allocation->page->texture.get_storage_mip_view(level);
+                        msdf_pipeline_->record_to_storage_image(batch.command, view, merged);
+                    }
+                }
+
+                vk::cmd::memory_barrier(
+                    batch.command, image,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT,
+                    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1});
+            } else {
+                vk::cmd::memory_barrier(
+                    batch.command, image,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1});
+            }
+
+            if (copy_count > 0) {
                 vk::diagnostics::label_scope upload_label{batch.command, [] { return "Upload atlas pixels"; }};
                 vkCmdCopyBufferToImage(batch.command, *batch.staging, image,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,

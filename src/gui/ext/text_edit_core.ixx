@@ -249,14 +249,23 @@ public:
 		return true;
 	}
 
+	static unsigned boundary(std::u32string_view text, unsigned index, bool forward){
+		while(!typesetting::is_edit_boundary(text, index)){
+			if(forward) ++index;
+			else --index;
+		}
+		return index;
+	}
+
 	inline bool action_backspace(std::u32string& text_buffer_){
 		if(delete_selection(text_buffer_)) return true;
 		if(caret_.dst == 0) return false;
 		reset_preferred_cross_pos();
 
-		history_.commit_delete(text_buffer_, caret_, caret_.dst - 1, 1);
-		text_buffer_.erase(caret_.dst - 1, 1);
-		caret_.dst -= 1;
+		const auto prev = boundary(text_buffer_, caret_.dst-1, false);
+		history_.commit_delete(text_buffer_, caret_, prev, caret_.dst-prev);
+		text_buffer_.erase(prev, caret_.dst-prev);
+		caret_.dst = prev;
 		caret_.src = caret_.dst;
 		return true;
 	}
@@ -266,8 +275,9 @@ public:
 		if(std::cmp_greater_equal(caret_.dst, text_buffer_.size())) return false;
 		reset_preferred_cross_pos();
 
-		history_.commit_delete(text_buffer_, caret_, caret_.dst, 1);
-		text_buffer_.erase(caret_.dst, 1);
+		const auto length = boundary(text_buffer_, caret_.dst+1, true) - caret_.dst;
+		history_.commit_delete(text_buffer_, caret_, caret_.dst, length);
+		text_buffer_.erase(caret_.dst, length);
 		return true;
 	}
 
@@ -292,7 +302,7 @@ public:
 			merge_caret(caret_.get_ordered().src, false, text_index(text_buffer_.size()));
 			return;
 		}
-		if(caret_.dst > 0) merge_caret(caret_.dst - 1, select, text_index(text_buffer_.size()));
+		if(caret_.dst > 0) merge_caret(boundary(text_buffer_, caret_.dst-1, false), select, text_index(text_buffer_.size()));
 	}
 
 	inline void action_move_right(const std::u32string_view text_buffer_, bool select){
@@ -301,7 +311,7 @@ public:
 			merge_caret(caret_.get_ordered().dst, false, text_index(text_buffer_.size()));
 			return;
 		}
-		if(std::cmp_less(caret_.dst, text_buffer_.size())) merge_caret(caret_.dst + 1, select, text_index(text_buffer_.size()));
+		if(std::cmp_less(caret_.dst, text_buffer_.size())) merge_caret(boundary(text_buffer_, caret_.dst+1, true), select, text_index(text_buffer_.size()));
 	}
 
 	static constexpr char_class get_char_class(const char32_t code) noexcept {
@@ -338,7 +348,7 @@ public:
 			}
 		}
 
-		merge_caret(p, select, text_index(text_buffer_.size()));
+		merge_caret(boundary(text_buffer_, p, false), select, text_index(text_buffer_.size()));
 	}
 
 	inline void action_jump_right(const typesetting::glyph_layout& layout, const std::u32string_view text_buffer_, bool select) {
@@ -366,7 +376,7 @@ public:
 			}
 		}
 
-		merge_caret(p, select, text_index(text_buffer_.size()));
+		merge_caret(boundary(text_buffer_, p, true), select, text_index(text_buffer_.size()));
 	}
 
 	inline void action_move_line_begin(const typesetting::glyph_layout& layout, const std::u32string_view text_buffer_, bool select){
@@ -414,7 +424,7 @@ public:
 			auto bounds = get_line_bounds(layout, text_buffer_, line_idx);
 			new_index = std::clamp(new_index, bounds.start_idx, bounds.visual_end);
 
-			merge_caret(new_index, select, text_index(text_buffer_.size()));
+			merge_caret(boundary(text_buffer_, new_index, hit.span_offset * 2 >= hit.source->cluster_span), select, text_index(text_buffer_.size()));
 			return true;
 		}
 
@@ -468,18 +478,10 @@ public:
                 current_cluster = &layout.clusters[current_line.cluster_range.pos + current_line.cluster_range.size - 1];
             }
 
-            if (current_cluster) {
-                if (is_vertical_layout) {
-                    preferred_cross_pos_ = (caret_.dst > current_cluster->cluster_index) ?
-                        current_cluster->logical_rect.vert_11().y : current_cluster->logical_rect.vert_00().y;
-                } else {
-                    preferred_cross_pos_ = (caret_.dst > current_cluster->cluster_index) ?
-                        current_cluster->logical_rect.vert_11().x : current_cluster->logical_rect.vert_00().x;
-                }
-            } else {
-                auto align_res = current_line.calculate_alignment(layout.extent, align, layout.direction);
-                preferred_cross_pos_ = is_vertical_layout ? align_res.start_pos.y : align_res.start_pos.x;
-            }
+            const auto aligned = current_line.calculate_alignment(layout.extent, align, layout.direction);
+            preferred_cross_pos_ = current_cluster
+                ? aligned.caret_position(*current_cluster, caret_.dst, layout.direction)
+                : (is_vertical_layout ? aligned.start_pos.y : aligned.start_pos.x);
         }
 
         if (move_down && std::cmp_greater_equal(line_idx + 1U, layout.lines.size())) {
@@ -515,7 +517,7 @@ public:
 			unsigned new_index = hit.source->cluster_index + hit.span_offset;
 			auto bounds = get_line_bounds(layout, text_buffer_, target_line_idx);
 			new_index = std::clamp(new_index, bounds.start_idx, bounds.visual_end);
-			merge_caret(new_index, select, text_index(text_buffer_.size()));
+			merge_caret(boundary(text_buffer_, new_index, hit.span_offset * 2 >= hit.source->cluster_span), select, text_index(text_buffer_.size()));
 		} else {
 			auto bounds = get_line_bounds(layout, text_buffer_, target_line_idx);
 			merge_caret(bounds.visual_end, select, text_index(text_buffer_.size()));

@@ -145,3 +145,34 @@ E=mc{^}2{-}
 H{_}2{-}O 和 E=mc{^}2{-}。
 {off:+0,-10}这段文字整体向上浮动 10 像素。{/off}
 ```
+
+## 排版与测量
+
+以下示例使用 `mo_yanxi::typesetting` 中的类型。假设已初始化字体管理器，且 `text` 是 `tokenized_text`。
+
+```cpp
+layout_context ctx;
+layout_config cfg;
+cfg.max_extent.x = 240.f;
+cfg.wrap = wrap_mode::none;
+cfg.max_lines = 1;
+cfg.overflow = overflow_mode::ellipsis;
+
+const auto size = ctx.measure(text, cfg);
+const auto layout = ctx.layout(text, cfg);
+```
+
+只需要尺寸时调用 `measure`。它复用塑形和断行算法，不申请字形图集区域。若已调用 `layout`，可直接读取返回值的 `extent`。
+
+| 配置 | 行为 |
+|---|---|
+| `wrap` | 默认 `word`，优先在单词或标点允许的位置断行，过长时按簇拆分。`cluster` 允许按簇断行。`none` 只保留显式换行。 |
+| `max_lines` | 默认 0，不限制行数。分段管理器按段应用限制。 |
+| `overflow` | 默认 `truncate`。`ellipsis` 在最后可见行预留省略号，缺字或空间不足时退回截断。 |
+| `trailing_spaces` | 默认 `trim_on_wrap`，软换行或尾部空白超出可用宽度时不计行尾空白宽度。`preserve` 始终计入，`trim` 始终去除行尾空白宽度。源位置仍保留。 |
+| `letter_spacing`、`word_spacing` | 分别设置簇间附加距离和普通空格附加宽度，单位为像素。 |
+| `wrap_indicator_char` | 软换行后的行首提示符，设为 0 可关闭。 |
+
+`extent` 表示逻辑尺寸。完整排版还提供起始对齐下的字形墨迹范围 `ink_bounds` 和绘制范围 `draw_bounds`。两者在没有对应内容时为空。
+
+`stop` 取值为 `complete`、`width`、`height` 或 `line_limit`。`consumed` 记录已排入布局的 UTF-32 码点数，按分词后的文本计算，不含自动插入的提示符或省略号。完整布局的 `is_exhausted` 等价于 `stop == layout_stop::complete`。

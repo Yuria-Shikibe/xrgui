@@ -809,7 +809,7 @@ input_state::cursor_update_result input_state::update_cursor(overlay_manager& ov
 	request_cursor_update_ = false;
 
 	if(has_passthrough_mouse_capture()){
-		return {events::dispatch_result::unhandled, style::cursor_style{style::cursor_type::regular}};
+		return {events::dispatch_result::unhandled, fallback_cursor_style_};
 	}
 
 	if(!(focus_cursor_ && is_mouse_pressed() && focus_cursor_->is_focus_extended_by_mouse())){
@@ -844,7 +844,7 @@ input_state::cursor_update_result input_state::update_cursor(overlay_manager& ov
 		update_inbounds();
 	}
 
-	if(!focus_cursor_) return {events::dispatch_result::unhandled, style::cursor_style{style::cursor_type::regular}};
+	if(!focus_cursor_) return {events::dispatch_result::unhandled, fallback_cursor_style_};
 
 	const auto rng = get_inbounds();
 	std::array cursor_points{inputs_.last_cursor_pos(), get_cursor_pos()};
@@ -865,19 +865,27 @@ input_state::cursor_update_result input_state::update_cursor(overlay_manager& ov
 
 style::cursor_style input_state::get_cursor_style(math::vec2 cursor_local_pos) const{
 	if(has_passthrough_mouse_capture() || !focus_cursor_){
-		return style::cursor_style{style::cursor_type::regular};
+		return fallback_cursor_style_;
 	}
-	return focus_cursor_->get_cursor_type(cursor_local_pos);
+	auto style = focus_cursor_->get_cursor_type(cursor_local_pos);
+	if(focus_cursor_->has_tooltip_builder()){
+		style.push_dcor_unique(style::cursor_decoration_type::tooltip);
+	}
+	return style;
 }
 
 style::cursor_style input_state::get_cursor_style() const{
 	if(has_passthrough_mouse_capture() || !focus_cursor_){
-		return style::cursor_style{style::cursor_type::regular};
+		return fallback_cursor_style_;
 	}
 	auto cursor_transformed = inputs_.cursor_pos();
 	util::transform_scene2local(get_inbounds(), std::span{&cursor_transformed, 1});
 
-	return focus_cursor_->get_cursor_type(cursor_transformed);
+	auto style = focus_cursor_->get_cursor_type(cursor_transformed);
+	if(focus_cursor_->has_tooltip_builder()){
+		style.push_dcor_unique(style::cursor_decoration_type::tooltip);
+	}
+	return style;
 }
 
 void input_state::flush_audio_request_() const{

@@ -147,12 +147,28 @@ struct cursor_style{
 	cursor_type main;
 	std::array<cursor_decoration_type, dcor_max_count> dcor;
 
+	constexpr bool has_dcor(cursor_decoration_type dcor_type) const noexcept{
+		const auto sz = get_dcor_size();
+		for(unsigned i = 0; i < sz; ++i){
+			if(dcor[i] == dcor_type) return true;
+		}
+		return false;
+	}
+
 	constexpr bool push_dcor(cursor_decoration_type dcor_type) noexcept{
+		if(dcor_type == cursor_decoration_type::none) return false;
 		auto sz = get_dcor_size();
 		if(sz == dcor.size()) return false;
 		dcor[sz] = dcor_type;
 		return true;
 	}
+
+	constexpr bool push_dcor_unique(cursor_decoration_type dcor_type) noexcept{
+		if(has_dcor(dcor_type)) return false;
+		return push_dcor(dcor_type);
+	}
+
+	constexpr bool operator==(const cursor_style&) const noexcept = default;
 
 	constexpr unsigned get_dcor_size() const noexcept{
 		static_assert(std::endian::native == std::endian::little);
@@ -193,6 +209,31 @@ struct default_cursor_arrow : public style::cursor{
 		std::span<const elem* const> inbound_stack) const override;
 };
 
+export
+struct default_cursor_clickable : public style::cursor{
+	rect draw(gui::renderer_frontend& renderer, math::raw_frect region,
+		std::span<const elem* const> inbound_stack) const override;
+};
+
+export
+struct default_cursor_scroll : public style::cursor{
+	bool horizontal{};
+	bool vertical{};
+
+	[[nodiscard]] constexpr default_cursor_scroll(bool horizontal, bool vertical) noexcept
+		: horizontal(horizontal), vertical(vertical){
+	}
+
+	rect draw(gui::renderer_frontend& renderer, math::raw_frect region,
+		std::span<const elem* const> inbound_stack) const override;
+};
+
+export
+struct default_cursor_tooltip : public style::cursor{
+	rect draw(gui::renderer_frontend& renderer, math::raw_frect region,
+		std::span<const elem* const> inbound_stack) const override;
+};
+
 export constexpr inline default_cursor_regular default_cursor;
 }
 
@@ -216,7 +257,7 @@ private:
 
 	inline void add(container cursor_collection::* which, std::size_t where, ptr_type&& ptr){
 		auto& cont = this->*which;
-		cont.resize(std::max(cursors_.size(), where + 1));
+		cont.resize(std::max(cont.size(), where + 1));
 		cont[where] = std::move(ptr);
 	}
 
@@ -231,33 +272,49 @@ public:
 
 	template <std::derived_from<style::cursor> T, typename... Args>
 		requires (std::constructible_from<T, Args&&...>)
-	void add_cursor(const style::cursor_type type, Args&&... args){
-		const std::size_t sz = std::to_underlying(type);
-		this->add(&cursor_collection::cursors_, sz,
+	void add_main_cursor(const std::uint8_t id, Args&&... args){
+		this->add(&cursor_collection::cursors_, static_cast<std::size_t>(id),
 			mo_yanxi::make_allocate_aware_poly_unique<T, style::cursor>(cursor_alloc{cursors_.get_allocator()},
 				std::forward<Args>(args)...));
 	}
 
 	template <std::derived_from<style::cursor> T, typename... Args>
 		requires (std::constructible_from<T, Args&&...>)
-	void add_cursor(const style::cursor_decoration_type type, Args&&... args){
-		const std::size_t sz = std::to_underlying(type);
-		this->add(&cursor_collection::decorations_, sz,
-			mo_yanxi::make_allocate_aware_poly_unique<T, style::cursor>(cursor_alloc{cursors_.get_allocator()},
+	void add_decoration_cursor(const std::uint8_t id, Args&&... args){
+		this->add(&cursor_collection::decorations_, static_cast<std::size_t>(id),
+			mo_yanxi::make_allocate_aware_poly_unique<T, style::cursor>(cursor_alloc{decorations_.get_allocator()},
 				std::forward<Args>(args)...));
+	}
+
+	template <std::derived_from<style::cursor> T, typename... Args>
+		requires (std::constructible_from<T, Args&&...>)
+	void add_cursor(const style::cursor_type type, Args&&... args){
+		this->add_main_cursor<T>(std::to_underlying(type), std::forward<Args>(args)...);
+	}
+
+	template <std::derived_from<style::cursor> T, typename... Args>
+		requires (std::constructible_from<T, Args&&...>)
+	void add_cursor(const style::cursor_decoration_type type, Args&&... args){
+		this->add_decoration_cursor<T>(std::to_underlying(type), std::forward<Args>(args)...);
 	}
 
 	[[nodiscard]] inline cursor_drawer get_drawers(style::cursor_style style_pair) const noexcept{
 		const auto sz_main = std::to_underlying(style_pair.main);
-		auto sz = style_pair.get_dcor_size();
+		const auto sz = style_pair.get_dcor_size();
 
-		cursor_drawer rst{
-				sz_main == 0
-					? nullptr
-					: sz_main < cursors_.size()
-					? cursors_[sz_main].get()
-					: cursors_[std::to_underlying(style::cursor_type::regular)].get(),
-			};
+		const style::cursor* main_drawer = nullptr;
+		if(sz_main != 0){
+			if(sz_main < cursors_.size() && cursors_[sz_main]){
+				main_drawer = cursors_[sz_main].get();
+			}else if(const auto reg = std::to_underlying(style::cursor_type::regular);
+			         reg < cursors_.size() && cursors_[reg]){
+				main_drawer = cursors_[reg].get();
+			}else{
+				main_drawer = &assets::builtin::cursor::default_cursor;
+			}
+		}
+
+		cursor_drawer rst{main_drawer};
 
 		for(unsigned i = 0; i < sz; ++i){
 			const auto sz_dcor = std::to_underlying(style_pair.dcor[i]);

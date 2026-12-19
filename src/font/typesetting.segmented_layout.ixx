@@ -34,6 +34,8 @@ private:
     std::vector<text_segment> segments_;
     const tokenized_text* source_text_{nullptr};
     math::vec2 total_extent_{};
+    std::optional<layout_config> last_config_;
+    bool had_tokens_{};
 
     static std::uint32_t shift_position(std::uint32_t pos, std::int64_t diff) {
         const std::int64_t shifted = static_cast<std::int64_t>(pos) + diff;
@@ -90,7 +92,13 @@ public:
         if (!source_text_) {
             throw std::logic_error{"segmented_layout_manager::apply_edit called before bind_text"};
         }
-        if (old_len == 0 && new_len == 0) return;
+        if (old_len == 0 && new_len == 0) {
+            // A markup-only edit can change styles without changing visible text.
+            if (had_tokens_ || !source_text_->get_tokens().empty()) {
+                for (auto& seg : segments_) if (seg.end_pos >= edit_start) seg.is_dirty = true;
+            }
+            return;
+        }
 
         const auto chars = source_text_->get_text();
         const std::uint64_t new_size = chars.size();
@@ -132,6 +140,8 @@ public:
 
         // 平移未受影响的后续段落的索引
         for (auto it = end_it; it != segments_.end(); ++it) {
+            // A changed opening tag can affect every following paragraph.
+            if (had_tokens_ || !source_text_->get_tokens().empty()) it->is_dirty = true;
             it->start_pos = segmented_layout_manager::shift_position(it->start_pos, diff);
             it->end_pos = segmented_layout_manager::shift_position(it->end_pos, diff);
             for (auto& cluster : it->local_layout.clusters) {
@@ -168,12 +178,27 @@ public:
     void update_layouts(layout_context& ctx, const layout_config& config = {}) {
         if (!source_text_) return;
 
+        // optional_vec2 uses NaNs for unset values. Cache the effective values,
+        // including the current screen PPI, so unchanged defaults compare equal.
+        auto effective = config;
+        effective.screen_ppi = config.get_screen_ppi();
+        effective.default_font_size = config.get_default_font_size();
+        if (!last_config_ || *last_config_ != effective) {
+            for (auto& seg : segments_) seg.is_dirty = true;
+            last_config_ = std::move(effective);
+        }
+        had_tokens_ = !source_text_->get_tokens().empty();
         bool layout_changed = false;
 
         for (auto& seg : segments_) {
             if (!seg.is_dirty) continue;
 
-            tokenized_text_view view{*source_text_, seg.start_pos, seg.length()};
+            auto length = seg.length();
+            const auto text = source_text_->get_text();
+            // The segment range includes CR but excludes its LF separator.
+            if (length && seg.end_pos < text.size() && text[seg.end_pos-1] == U'\r' &&
+                text[seg.end_pos] == U'\n') --length;
+            tokenized_text_view view{*source_text_, seg.start_pos, length};
             ctx.layout(view, config, seg.local_layout);
 
             // 重要：HarfBuzz 产生的 cluster_index 是基于局部视图的 (从 0 开始)，
@@ -223,13 +248,13 @@ public:
 
             if (is_vertical) {
                 // 垂直文本，段落沿 X 轴堆叠
-                if (pos.x >= seg.global_offset.x && pos.x <= seg.global_offset.x + seg.local_layout.extent.x) {
+                if (pos.x < seg.global_offset.x + seg.local_layout.extent.x) {
                     target_seg = &seg;
                     break;
                 }
             } else {
                 // 水平文本，段落沿 Y 轴堆叠
-                if (pos.y >= seg.global_offset.y && pos.y <= seg.global_offset.y + seg.local_layout.extent.y) {
+                if (pos.y < seg.global_offset.y + seg.local_layout.extent.y) {
                     target_seg = &seg;
                     break;
                 }

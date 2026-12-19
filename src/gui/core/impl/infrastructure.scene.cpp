@@ -70,6 +70,7 @@ scene::scene(scene_resources& resources, renderer_frontend&& renderer): scene_sh
 			.name = "xrgui react flow",
 			.priority = platform::thread_priority::normal
 		});
+	update_cursor_type();
 }
 
 void scene::capture_mouse(elem& target, input_handle::mouse mouse_button_code, math::vec2 press_scene_pos){
@@ -207,6 +208,9 @@ events::dispatch_result scene::handle_input_event(const input_handle::input_even
 	}
 	case input_event_type::input_mouse:{
 		auto audio_request_transaction = input_handler_.make_audio_request_transaction();
+		if(!input_handler_.is_cursor_inbound() && get_region().contains_loose(input_handler_.get_cursor_pos())){
+			input_handler_.input_inbound(true);
+		}
 		input_handler_.inform_input(event.input_key);
 		switch(overlay_manager_.handle_external_press(input_handler_.get_cursor_pos(), event.input_key)){
 		case overlay_external_press_result::ignored:
@@ -244,6 +248,9 @@ events::dispatch_result scene::handle_input_event(const input_handle::input_even
 	}
 	case input_event_type::cursor_move:{
 		auto audio_request_transaction = input_handler_.make_audio_request_transaction();
+		if(!input_handler_.is_cursor_inbound() && get_region().contains_loose(event.cursor)){
+			input_handler_.input_inbound(true);
+		}
 		input_handler_.inform_cursor_move(event.cursor);
 		auto [op, style] = input_handler_.update_cursor(overlay_manager_, tooltip_manager_, root());
 		current_cursor_drawers_ = resources_->cursor_collection_manager.get_drawers(style);

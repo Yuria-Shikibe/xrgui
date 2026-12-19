@@ -269,8 +269,10 @@ private:
 		result.family_generation = family ? family->generation() : 0;
 		const bool req_bold = (static_cast<std::uint32_t>(requested_style) & static_cast<std::uint32_t>(font_style::bold)) != 0;
 		const bool req_italic = (static_cast<std::uint32_t>(requested_style) & static_cast<std::uint32_t>(font_style::italic)) != 0;
-		result.synthetic_bold = req_bold && !styled_view.is_bold_satisfied;
-		result.synthetic_italic = req_italic && !styled_view.is_italic_satisfied;
+		result.synthetic_bold = req_bold && !best_face->is_bold() &&
+			(best_face != &styled_view.view.face() || !styled_view.is_bold_satisfied);
+		result.synthetic_italic = req_italic && !best_face->is_italic() &&
+			(best_face != &styled_view.view.face() || !styled_view.is_italic_satisfied);
 
 		std::uint16_t index_in_chain = 0;
 		for(auto& candidate : styled_view.view){
@@ -339,11 +341,11 @@ public:
 			}
 		}
 
-		resolved_codepoint* global = nullptr;
+		std::optional<resolved_codepoint> global;
 		resolve_cache_.if_contains(key, [&](resolve_cache_t::value_type& value){
-			global = &value.second;
+			global = value.second;
 		});
-		if(global != nullptr){
+		if(global){
 			if(auto restored = try_restore(*global)){
 				cache.put_resolved(key, *global);
 				return restored;

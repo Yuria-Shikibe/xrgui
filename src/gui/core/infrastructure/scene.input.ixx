@@ -192,6 +192,7 @@ private:
 	elem* last_inbound_click_{nullptr};
 
 	bool request_cursor_update_{};
+	style::cursor_style fallback_cursor_style_{style::cursor_type::regular};
 
 	[[nodiscard]] static mouse_mask_type mouse_bit(std::uint16_t button_code) noexcept{
 		assert(button_code < mouse_button_count);
@@ -360,6 +361,16 @@ public:
 	void update_inbounds();
 
 	cursor_update_result update_cursor(overlay_manager& overlays, tooltip::tooltip_manager& tooltips, elem& scene_root);
+
+	bool set_fallback_cursor_style(style::cursor_style style) noexcept{
+		if(fallback_cursor_style_ == style) return false;
+		fallback_cursor_style_ = style;
+		return true;
+	}
+
+	[[nodiscard]] style::cursor_style get_fallback_cursor_style() const noexcept{
+		return fallback_cursor_style_;
+	}
 
 	style::cursor_style get_cursor_style(math::vec2 cursor_local_pos) const;
 

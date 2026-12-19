@@ -1,4 +1,4 @@
-include_directories = ["slangs/lib", "slangs/ui"]
+include_directories = ["slangs/lib", "slangs/ui", "slangs/msdf"]
 
 [build]
 spirv_directory = "../../assets/shader/spv"
@@ -97,3 +97,15 @@ name = "ui.draw.frag_mask"
 source = "slangs/ui/draw/frag_mask_apply.slang"
 name = "ui.draw.frag_mask_apply"
 compiler = { spirv_method = "glsl" }
+
+[[shaders]]
+source = "slangs/msdf/msdf_generate.comp.slang"
+name = "msdf.generate"
+
+[[shaders]]
+source = "slangs/msdf/msdf_protect_corners.comp.slang"
+name = "msdf.protect_corners"
+
+[[shaders]]
+source = "slangs/msdf/msdf_error_correct.comp.slang"
+name = "msdf.error_correct"

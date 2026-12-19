@@ -845,6 +845,16 @@ private:
 public:
 	void update_cursor_type();
 
+	void set_fallback_cursor_style(style::cursor_style style){
+		if(input_handler_.set_fallback_cursor_style(style)){
+			update_cursor_type();
+		}
+	}
+
+	[[nodiscard]] style::cursor_style get_fallback_cursor_style() const noexcept{
+		return input_handler_.get_fallback_cursor_style();
+	}
+
 	void update(double delta_in_tick);
 
 	events::dispatch_result handle_input_event(const input_handle::input_event_variant& event);

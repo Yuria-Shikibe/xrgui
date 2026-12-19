@@ -10,9 +10,14 @@ void mo_yanxi::gui::cfg::builtin::set_cursors(scene& scene){
 
 	cm.add_cursor<assets::builtin::cursor::default_cursor_regular>(style::cursor_type::regular);
 	cm.add_cursor<assets::builtin::cursor::default_cursor_drag>(style::cursor_type::drag);
+	cm.add_cursor<assets::builtin::cursor::default_cursor_clickable>(style::cursor_type::clickable);
 	cm.add_cursor<image_cursor>(style::cursor_type::textarea,
 	                            assets::builtin::get_page()[assets::builtin::shape_id::textarea].value_or({}));
+	cm.add_cursor<assets::builtin::cursor::default_cursor_scroll>(style::cursor_type::scroll_hori, true, false);
+	cm.add_cursor<assets::builtin::cursor::default_cursor_scroll>(style::cursor_type::scroll_vert, false, true);
+	cm.add_cursor<assets::builtin::cursor::default_cursor_scroll>(style::cursor_type::scroll, true, true);
 
+	cm.add_cursor<assets::builtin::cursor::default_cursor_tooltip>(style::cursor_decoration_type::tooltip);
 	cm.add_cursor<assets::builtin::cursor::default_cursor_arrow>(style::cursor_decoration_type::to_left,
 	                                                             style::cursor_arrow_direction::left);
 	cm.add_cursor<assets::builtin::cursor::default_cursor_arrow>(style::cursor_decoration_type::to_right,
@@ -21,6 +26,8 @@ void mo_yanxi::gui::cfg::builtin::set_cursors(scene& scene){
 	                                                             style::cursor_arrow_direction::up);
 	cm.add_cursor<assets::builtin::cursor::default_cursor_arrow>(style::cursor_decoration_type::to_down,
 	                                                             style::cursor_arrow_direction::down);
+
+	scene.update_cursor_type();
 }
 
 mo_yanxi::gui::cfg::builtin::make_style_result mo_yanxi::gui::cfg::builtin::make_styles(scene_resources& scene){
@@ -230,6 +237,10 @@ void example_scene::draw_impl(rect clip){
 	}
 
 	if(inputs().is_cursor_inbound()){
+		renderer().update_state(renderer().get_full_screen_scissor());
+		renderer().update_state(renderer().get_full_screen_viewport());
+		renderer().update_state(fx::blend::pma::standard);
+		renderer().update_state(fx::make_blend_write_mask(true), 0);
 		renderer().update_state(fx::pipeline_config{
 				.pipeline_index = gpip::idx::cursor_outline,
 				.draw_targets = {0b1}

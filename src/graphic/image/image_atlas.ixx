@@ -29,6 +29,7 @@ import mo_yanxi.heterogeneous;
 import mo_yanxi.utility;
 
 export import mo_yanxi.graphic.msdf;
+import mo_yanxi.msdf.gpu;
 import mo_yanxi.io.image;
 import mo_yanxi.font;
 import mo_yanxi.cache;
@@ -89,6 +90,7 @@ export struct sdf_load {
     std::optional<math::usize2> extent{};
     std::uint32_t prov_levels{3};
     referenced_ptr<const font::font_face_meta> font_meta{};
+    msdf::field_mode mode{msdf::field_mode::msdf};
 
     [[nodiscard]] math::usize2 get_extent() const {
         if (extent)
@@ -110,11 +112,6 @@ export struct sdf_load {
                          return math::usize2{generator.font_w, generator.font_h};
                      }},
             generator);
-    }
-
-    bitmap_represent operator()(unsigned w, unsigned h, unsigned level) const {
-        return std::visit<bitmap>(
-            [&]<vk::texture_source_prov T>(const T &prov) { return prov.operator()(w, h, level); }, generator);
     }
 };
 
@@ -149,13 +146,11 @@ export template <bool TrackCompletion> struct basic_image_load_description {
             raw);
     }
 
-    void write_into(std::span<std::byte> output, unsigned w, unsigned h, unsigned level,
-                    std::pmr::vector<float> &scratch) const {
+    void write_into(std::span<std::byte> output, unsigned w, unsigned h, unsigned level) const {
         std::visit(
             [&]<class T>(const T &source) {
                 if constexpr (std::same_as<T, sdf_load>) {
-                    std::visit([&](const auto &generator) { generator.write_into(output, w, h, level, scratch); },
-                               source.generator);
+                    throw bad_image_asset{};
                 } else {
                     auto bitmap = source(w, h, level);
                     auto bytes = bitmap.get_bytes();
@@ -168,7 +163,15 @@ export template <bool TrackCompletion> struct basic_image_load_description {
     }
 
     [[nodiscard]] bitmap_represent get(unsigned w, unsigned h, unsigned level) const {
-        return std::visit<bitmap_represent>([&]<typename T>(const T &gen) { return gen(w, h, level); }, raw);
+        return std::visit<bitmap_represent>(
+            [&]<typename T>(const T &gen) -> bitmap_represent {
+                if constexpr (std::same_as<T, sdf_load>) {
+                    throw bad_image_asset{};
+                } else {
+                    return gen(w, h, level);
+                }
+            },
+            raw);
     }
 };
 
@@ -193,6 +196,8 @@ struct mip_slice {
 struct prepared_image_upload {
     allocated_image_load_description source;
     std::pmr::vector<std::byte> pixels;
+    std::vector<mo_yanxi::msdf::gpu_batch_builder> msdf_mips{};
+    bool is_gpu_msdf{};
     unsigned provided_mips{};
     std::size_t bytes{}; // Zero until the preparation budget has been acquired.
 
@@ -223,23 +228,16 @@ struct async_image_loader_cpu_worker {
     // font_manager lifetime. The cache is accessed only by this worker.
     struct face_entry {
         referenced_ptr<const font::font_face_meta> meta;
-        font::msdf_handle_wrapper face;
+        font::font_face_handle face;
 
         face_entry(referenced_ptr<const font::font_face_meta> source)
-            : meta(std::move(source)), face(font::font_face_handle{meta->data(), meta.get()}) {}
+            : meta(std::move(source)), face(meta->data(), meta.get()) {}
     };
 
     lru_cache<const font::font_face_meta *, face_entry, 4> font_cache;
-    std::pmr::vector<float> scratch;
     std::jthread thread;
 
-    explicit async_image_loader_cpu_worker(std::pmr::memory_resource *memory) : scratch(memory) {}
-
-    void trim_scratch() {
-        // Reuse normal glyph scratch, but don't retain a huge one-off SVG.
-        if (scratch.capacity() * sizeof(float) > 8 * 1024 * 1024)
-            std::pmr::vector<float>{scratch.get_allocator()}.swap(scratch);
-    }
+    explicit async_image_loader_cpu_worker(std::pmr::memory_resource *) {}
 };
 
 export struct image_loader_statistics {
@@ -315,6 +313,7 @@ class async_image_loader {
     };
 
     std::array<upload_batch, max_inflight_> batches_;
+    std::optional<mo_yanxi::msdf::gpu_msdf_pipeline> msdf_pipeline_{};
     std::size_t submitted_batches_{};
     std::size_t collected_batches_{};
     std::size_t staging_bytes_{};
@@ -401,6 +400,17 @@ export struct image_page_config {
     image_page_usage usage{image_page_usage::regular};
 };
 
+export struct gpu_atlas_target {
+    allocated_image_region region{};
+    VkImage image{};
+    std::array<VkImageView, vk::texture::max_storage_mip_views> storage_mip_views{};
+    std::uint32_t mip_levels{};
+    math::urect rect{};
+    math::usize2 footprint{};
+    std::array<std::byte, 4> padding{};
+    VkFormat format{VK_FORMAT_UNDEFINED};
+};
+
 /** Concurrent registration/find/collection. Metadata is immutable after publish.
  * Destroy/move the owning atlas only after callers and external borrows stop.
  */
@@ -445,6 +455,11 @@ struct image_page {
     }
 
     allocated_image_region async_allocate(image_load_description desc);
+
+    gpu_atlas_target allocate_for_gpu(math::usize2 extent);
+
+    void publish_gpu_target(const image_lease &allocation, image_load_status status = image_load_status::ready,
+                            std::exception_ptr error = {});
 
     tracked_allocated_image_region async_allocate(tracked_image_load_description desc) {
         return tracked_allocated_image_region{async_allocate(image_load_description{std::move(desc.raw)})};

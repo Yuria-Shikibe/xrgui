@@ -27,14 +27,14 @@ void record_elems(
 	using namespace mo_yanxi::graphic::g2d;
 
 	for(const auto& current_line : glyph_layout.lines){
-		auto [line_src, spacing] = current_line.calculate_alignment(glyph_layout.extent, line_align,
+		const auto alignment = current_line.calculate_alignment(glyph_layout.extent, line_align,
 		                                                            direction);
 
-		for(const auto& [idx, val] : std::span{
+		for(const auto& val : std::span{
 			    glyph_layout.elems.begin() + current_line.glyph_range.pos, current_line.glyph_range.size
-		    } | std::views::enumerate){
+		    }){
 			if(!val.texture->view) continue;
-			auto start = math::fma(static_cast<float>(idx), spacing, line_src + val.aabb.src);
+			auto start = alignment.origin(val.gap_count) + val.aabb.src;
 			std::invoke(
 				std::forward<Fn>(fn),
 				rect_aabb{

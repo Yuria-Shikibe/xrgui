@@ -1,0 +1,11 @@
+local xrgui_dir = path.absolute(path.join(os.scriptdir(), ".."))
+
+target("xrgui.graphic.types")
+    set_kind("moduleonly")
+    set_default(false)
+    set_languages("c++23")
+    set_policy("build.c++.modules", true)
+    set_policy("build.c++.modules.std", true)
+    add_files(path.join(xrgui_dir, "src/graphic/resource_types.ixx"), {public = true})
+    add_files(path.join(xrgui_dir, "src/graphic/shader_types.ixx"), {public = true})
+target_end()

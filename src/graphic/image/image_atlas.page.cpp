@@ -70,6 +70,68 @@ allocated_image_region image_page::async_allocate(image_load_description desc) {
     return enqueue(std::move(desc), std::move(*result));
 }
 
+gpu_atlas_target image_page::allocate_for_gpu(math::usize2 extent) {
+    if (loader_->stop_requested())
+        throw image_loader_stopped{};
+    if (!extent.x || !extent.y || std::uint64_t(extent.x) + config_.margin > config_.extent.x ||
+        std::uint64_t(extent.y) + config_.margin > config_.extent.y)
+        throw bad_image_allocation{};
+    auto finish_target = [&](allocated_image_region region) {
+        auto allocation = region.allocation();
+        allocation->submissions = &loader_->submissions();
+        const auto &texture = allocation->page->texture;
+        gpu_atlas_target target{
+            .region = std::move(region),
+            .image = static_cast<VkImage>(texture.get_image()),
+            .mip_levels = texture.get_mip_level(),
+            .rect = allocation->rectangle,
+            .footprint = allocation->footprint,
+            .padding = allocation->page->padding,
+            .format = texture.get_format(),
+        };
+        const auto levels = std::min(target.mip_levels, vk::texture::max_storage_mip_views);
+        for (std::uint32_t level = 0; level < levels; ++level)
+            target.storage_mip_views[level] = texture.get_storage_mip_view(level);
+        return target;
+    };
+    if (auto result = acquire(extent))
+        return finish_target(std::move(*result));
+    clear_unused(false);
+    std::unique_lock expand_lock(expansion_mutex_, std::defer_lock);
+    if (loader_->submissions().is_owner())
+        loader_->submissions().poll_until([&] { return expand_lock.try_lock(); });
+    else
+        expand_lock.lock();
+    if (loader_->stop_requested())
+        throw image_loader_stopped{};
+    if (auto result = acquire(extent))
+        return finish_target(std::move(*result));
+    expand();
+    auto result = acquire(extent);
+    while (!result) {
+        expand();
+        result = acquire(extent);
+    }
+    return finish_target(std::move(*result));
+}
+
+void image_page::publish_gpu_target(const image_lease &allocation, image_load_status status,
+                                    std::exception_ptr error) {
+    if (!allocation)
+        return;
+    if (status == image_load_status::ready && !error) {
+        try {
+            atlas_allocation *ptr = allocation.get();
+            loader_->registry().publish_regions({&ptr, 1});
+        } catch (...) {
+            status = image_load_status::failed;
+            error = std::current_exception();
+        }
+    }
+    allocation->complete(status, std::move(error));
+    loader_->submissions().notify();
+}
+
 image_page::image_page(async_image_loader &loader, sampler_descriptor_index sampler, image_page_config config)
     : loader_(&loader), config_(config), sampler_(sampler), subpages_(loader.memory()),
       regions_(decltype(regions_)::allocator_type{loader.memory()}), collected_(loader.memory()) {

@@ -63,29 +63,8 @@ private:
 			using namespace mo_yanxi::graphic;
 			using namespace mo_yanxi::graphic::g2d;
 
-			for(const auto& current_line : glyph_layout.lines){
-				auto [line_src, spacing] = current_line.calculate_alignment(
-					glyph_layout.extent, line_alignment, typesetting::layout_direction::ltr);
-
-				for(const auto& [idx, val] : std::span{
-					    glyph_layout.elems.begin() + current_line.glyph_range.pos, current_line.glyph_range.size
-				    } | std::views::enumerate){
-					if(!val.texture->view) continue;
-					auto start = math::fma(static_cast<float>(idx), spacing, line_src + val.aabb.src);
-					buffer.push(rect_aabb{
-							.generic = {.image = val.texture->texture_binding()},
-							.v00 = start,
-							.v11 = start + val.aabb.extent(),
-							.uv00 = val.texture->uv.v00(),
-							.uv11 = val.texture->uv.v11(),
-							.vert_color = {val.color},
-							.slant_factor_asc = val.slant_factor_asc,
-							.slant_factor_desc = val.slant_factor_desc,
-							.sdf_expand = -val.weight_offset
-						});
-				}
-			}
-
+			gui::record_elems(glyph_layout, line_alignment, typesetting::layout_direction::ltr,
+				[&](rect_aabb&& rect){ buffer.push(std::move(rect)); });
 			buffer.split(true);
 		}
 	};

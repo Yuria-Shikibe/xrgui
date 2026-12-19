@@ -9,6 +9,7 @@ export struct tokenized_text_view {
 private:
     std::u32string_view chars_;
     std::span<const tokenized_text::posed_token_argument> tokens_;
+    std::span<const tokenized_text::posed_token_argument> prefix_{};
     std::uint32_t base_pos_{0};
 
 public:
@@ -31,6 +32,7 @@ public:
         : chars_(text.get_text().substr(src, size)), base_pos_(static_cast<std::uint32_t>(src)) {
 
         auto src_itr = text.get_token(src);
+        prefix_ = text.get_tokens().first(static_cast<std::size_t>(src_itr - text.get_init_token()));
         std::size_t end_pos = (size == std::u32string_view::npos) ? text.get_text().size() : (src + size);
         auto dst_itr = text.get_token_sentinel(end_pos, src_itr);
 
@@ -38,9 +40,20 @@ public:
         tokens_ = token_span{src_itr, dst_itr};
     }
 
+    constexpr token_span prefix_tokens() const noexcept { return prefix_; }
     constexpr bool empty() const noexcept { return chars_.empty(); }
     constexpr std::u32string_view get_text() const noexcept { return chars_; }
 
+    // Keep the cursor in the original span even when a returned group is empty.
+    constexpr token_span take_tokens(pos_t local_pos, token_iterator& cursor) const noexcept {
+        const auto global = local_pos + base_pos_;
+        const auto end = tokens_.end();
+        while (cursor != end && cursor->pos < global) ++cursor;
+        const auto first = cursor;
+        while (cursor != end && cursor->pos == global) ++cursor;
+        return token_span{first, cursor};
+    }
+    constexpr token_iterator token_end() const noexcept { return tokens_.end(); }
     constexpr token_iterator get_init_token() const noexcept {
         return tokens_.begin();
     }

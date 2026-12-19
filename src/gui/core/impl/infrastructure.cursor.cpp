@@ -11,15 +11,22 @@ namespace mo_yanxi::gui{
 
  rect cursor_drawer::draw(gui::scene& scene, vec2 cursor_size_) const{
 	rect region{};
+	bool has_region = false;
 
 	if(main){
 		region = main->draw(scene.renderer(), {scene.get_cursor_pos(), cursor_size_}, scene.get_inbounds());
+		has_region = true;
 	}
 
-	for (auto dcor : dcor){
-		if(!dcor)break;
-		auto reg = dcor->draw(scene.renderer(), {scene.get_cursor_pos(), cursor_size_}, scene.get_inbounds());
-		region.expand_by(reg);
+	for (auto d : dcor){
+		if(!d) continue;
+		auto reg = d->draw(scene.renderer(), {scene.get_cursor_pos(), cursor_size_}, scene.get_inbounds());
+		if(has_region){
+			region.expand_by(reg);
+		}else{
+			region = reg;
+			has_region = true;
+		}
 	}
 
  	return region;
@@ -161,6 +168,56 @@ rect default_cursor_arrow::draw(gui::renderer_frontend& renderer, math::raw_frec
 	renderer << context.fringe_outer(line_segments{}, fringe_range);
 
 	return style::calculate_arrow_aabb(rst);
+}
+
+rect default_cursor_clickable::draw(gui::renderer_frontend& renderer, math::raw_frect region,
+                                    std::span<const elem* const> inbound_stack) const{
+	const auto bound = default_cursor.draw(renderer, region, inbound_stack);
+	fx::circle ring{
+		.pos = region.src,
+		.radius = {2.5f, 4.2f},
+		.color = {graphic::colors::white, graphic::colors::white}
+	};
+	renderer << graphic::g2d::fringe::poly(ring, fringe_range);
+	return bound;
+}
+
+rect default_cursor_scroll::draw(gui::renderer_frontend& renderer, math::raw_frect region,
+                                 std::span<const elem* const> inbound_stack) const{
+	fx::circle dot{
+		.pos = region.src,
+		.radius = {0.f, 2.8f},
+		.color = {graphic::colors::white, graphic::colors::white}
+	};
+	renderer << graphic::g2d::fringe::poly(dot, fringe_range);
+
+	const math::raw_frect centered{region.src - region.extent * .5f, region.extent};
+	rect bound = get_bound(centered);
+	auto draw_dir = [&](style::cursor_arrow_direction dir){
+		const default_cursor_arrow arrow{dir};
+		bound.expand_by(arrow.draw(renderer, region, inbound_stack));
+	};
+	if(horizontal){
+		draw_dir(style::cursor_arrow_direction::left);
+		draw_dir(style::cursor_arrow_direction::right);
+	}
+	if(vertical){
+		draw_dir(style::cursor_arrow_direction::up);
+		draw_dir(style::cursor_arrow_direction::down);
+	}
+	return bound;
+}
+
+rect default_cursor_tooltip::draw(gui::renderer_frontend& renderer, math::raw_frect region,
+                                  std::span<const elem* const> inbound_stack) const{
+	const vec2 badge = region.src + vec2{region.extent.x * .42f, region.extent.y * .48f};
+	fx::circle dot{
+		.pos = badge,
+		.radius = {1.8f, 3.6f},
+		.color = {graphic::colors::white, graphic::colors::white}
+	};
+	renderer << graphic::g2d::fringe::poly(dot, fringe_range);
+	return rect{tags::from_extent, badge - vec2{6.f, 6.f}, vec2{12.f, 12.f}};
 }
 
 }
