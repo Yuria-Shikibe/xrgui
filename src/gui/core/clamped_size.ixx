@@ -25,8 +25,8 @@ export namespace mo_yanxi::gui{
 
 		[[nodiscard]] constexpr clamped_size(const extent_type& minimumSize, const extent_type& maximumSize, const extent_type& size)
 			: minimumSize{minimumSize},
-			  maximumSize{maximumSize},
-			  size{size}{}
+			  maximumSize{minimumSize.copy().max(maximumSize)},
+			  size{size.copy().clamp_xy(this->minimumSize, this->maximumSize)}{}
 
 		[[nodiscard]] constexpr extent_type get_minimum_size() const noexcept{
 			return minimumSize;
@@ -84,12 +84,14 @@ export namespace mo_yanxi::gui{
 
 		/**
 		 * @brief
-		 * @return true if size has been changed
+		 * @return true if minimum bound changed
 		 */
 		constexpr bool set_minimum_size(extent_type sz) noexcept{
+			sz.max(math::vectors::constant2<T>::zero_vec2);
 			if(this->minimumSize != sz){
 				this->minimumSize = sz;
 				maximumSize.max(sz);
+				size.clamp_xy(minimumSize, maximumSize);
 				return true;
 			}
 			return false;
@@ -97,18 +99,20 @@ export namespace mo_yanxi::gui{
 
 		/**
 		 * @brief
-		 * @return true if size has been changed
+		 * @return true if maximum bound changed
 		 */
 		constexpr bool set_maximum_size(extent_type sz) noexcept{
+			sz.max(math::vectors::constant2<T>::zero_vec2);
 			if(this->maximumSize != sz){
 				this->maximumSize = sz;
 				minimumSize.min(sz);
+				size.clamp_xy(minimumSize, maximumSize);
 				return true;
 			}
 			return false;
 		}
 
-		[[nodiscard]] math::vec2 clamp(math::vec2 sz) const noexcept{
+		[[nodiscard]] constexpr extent_type clamp(extent_type sz) const noexcept{
 			return sz.clamp_xy(minimumSize, maximumSize);
 		}
 

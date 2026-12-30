@@ -24,7 +24,7 @@ protected:
 
 	virtual void set_item_size(bool isContent, layout::axis_size size){
 		if(util::try_modify(item_size[isContent], size)){
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+			invalidate_layout_content();
 		}
 	}
 
@@ -79,7 +79,7 @@ public:
 
 	void set_pad(const float pad){
 		if(util::try_modify(pad_, pad)){
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+			invalidate_layout_content();
 		}
 	}
 
@@ -187,7 +187,7 @@ protected:
 		requires (std::constructible_from<E, scene&, elem*, Args...>)
 	E& emplace(bool as_body, Args&&... args){
 		items[as_body] = elem_ptr{get_scene(), this, std::in_place_type<E>, std::forward<Args>(args)...};
-		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		invalidate_layout_content();
 		return static_cast<E&>(*items[as_body]);
 	}
 
@@ -198,7 +198,7 @@ protected:
 		Args&&... args
 	){
 		items[as_body] = elem_ptr{get_scene(), this, std::forward<Fn>(init), std::forward<Args>(args)...};
-		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		invalidate_layout_content();
 		return static_cast<elem_init_func_create_t<Fn>&>(*items[as_body]);
 	}
 
@@ -227,7 +227,10 @@ protected:
 	template <typename E = elem>
 	auto& set_elem(bool as_body, elem_ptr&& item){
 		items[as_body] = std::move(item);
-		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		if(items[as_body]){
+			items[as_body]->set_parent(this);
+		}
+		invalidate_layout_content();
 		return static_cast<E&>(*items[as_body]);
 	}
 
@@ -273,7 +276,8 @@ protected:
 	[[nodiscard]] pair_layout measure_pair(float cross_size, float available = layout::pending_size) const {
 		auto [cross,main] = layout::get_vec_ptr(get_direction());
 		std::array<layout::allocation_item,2> slots{};
-		float gap = pad_ * get_scaling().*main;
+		const float scale = get_scaling().*main;
+		float gap = pad_ * scale;
 		for(unsigned i=0;i<2;++i){
 			auto& e = *items[i];
 			if(e.is_collapsed()){ gap=0; continue; }
@@ -283,94 +287,69 @@ protected:
 			const bool measure = spec.pending() ||
 				(spec.source == layout::size_source::relative && !std::isfinite(available)) ||
 				(spec.source == layout::size_source::aspect && !std::isfinite(cross_size));
-			const float natural = measure ? e.pre_acquire_size(limits).value_or(e.extent_raw().get_minimum_size()).*main : 0;
-			slots[i] = {spec.resolve(get_scaling().*main,natural,available,cross_size),
-				{e.extent_raw().get_minimum_size().*main,e.extent_raw().get_maximum_size().*main},
-				spec.growth,spec.contraction};
+			const float natural = measure ? e.pre_acquire_size(limits).value_or(e.min_extent_scaled()).*main : 0;
+			const auto spec_lim = spec.scaled_limits(scale);
+			const float lo = std::max(e.min_extent_scaled().*main, spec_lim.min);
+			const float hi = std::max(lo, std::min(e.max_extent_scaled().*main, spec_lim.max));
+			slots[i] = {spec.resolve_basis(scale, natural, available, cross_size),
+				{lo, hi},
+				spec.growth, spec.contraction};
 		}
-		auto result = layout::allocate(slots,std::fdim(available,gap));
+		auto result = layout::allocate(slots, std::isfinite(available) ? std::fdim(available, gap) : layout::pending_size);
 		return {{slots[0].length,slots[1].length},result.used+gap};
 	}
 
-	void layout_children(layout::sizing policy){
+	void layout_children(){
 		auto [cross,main] = layout::get_vec_ptr(get_direction());
 		auto extent = content_extent();
-		if(policy != layout::sizing::assigned && layout::is_size_pending(restriction_extent.potential_extent().*main)){
-			extent.*main = measure_pair(extent.*cross).total;
-			if(policy == layout::sizing::prefer) extent.max(get_prefer_content_extent().value_or(math::vec2{}));
-			resize(extent + border_extent(),propagate_mask::force_upper);
-			extent = content_extent();
-		}
-		const auto result = measure_pair(extent.*cross,extent.*main);
+		const auto result = measure_pair(extent.*cross, extent.*main);
 		for(unsigned i=0;i<2;++i){
 			auto& e = *items[i];
 			if(e.is_collapsed()) continue;
 			extent.*main = result.size[i];
-			e.restriction_extent = extent;
-			e.resize(extent,propagate_mask::lower);
+			e.resize_for_layout(extent);
 			e.try_layout();
 		}
 		set_children_src();
 	}
 
 	virtual void on_direction_changed(const layout::direction direction){
-		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		invalidate_layout_content();
 	}
 };
 
 export struct head_body : head_body_base{
 	using head_body_base::head_body_base;
 
-private:
-	layout::sizing sizing_{};
-
 public:
-	void set_sizing(layout::sizing policy){
-		if(util::try_modify(sizing_, policy)){
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
-
-			if(sizing_ == layout::sizing::assigned){
-				layout_state.inherent_accept_mask -= propagate_mask::child;
-				layout_state.intercept_lower_to_isolated = true;
-			} else{
-				layout_state.inherent_accept_mask |= propagate_mask::child;
-				layout_state.intercept_lower_to_isolated = false;
-			}
-		}
-	}
-
-	[[nodiscard]] layout::sizing get_sizing() const noexcept{
-		return sizing_;
-	}
-
-
 	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints limits) override {
 		if(!items[0] || !items[1]) return std::nullopt;
 		const auto policy = get_direction();
 		const auto [cross,main] = layout::get_vec_ptr(policy);
-		const auto [free_cross,free_main] = layout::get_vec_ptr<bool>(policy);
-		auto extent = limits.potential_extent();
-		if(limits.get_pending().*free_cross){
-			auto slots = measure_pair(extent.*cross,extent.*main);
+		const auto main_c = policy == layout::direction::horizontal ? limits.x : limits.y;
+		const auto cross_c = policy == layout::direction::horizontal ? limits.y : limits.x;
+		math::vec2 extent = limits.potential_extent();
+		if(!cross_c.tight()){
+			auto slots = measure_pair(extent.*cross, main_c.tight() ? main_c.max : layout::pending_size);
 			float needed{};
 			for(unsigned i=0;i<2;++i){
 				if(items[i]->is_collapsed()) continue;
 				layout::constraints child;
-				child.set_main(policy,slots.size[i]);
-				const auto natural = items[i]->pre_acquire_size(child).value_or(items[i]->extent_raw().get_minimum_size());
-				needed = std::max(needed,natural.*cross);
+				child.set_main(policy, slots.size[i]);
+				const auto natural = items[i]->pre_acquire_size(child).value_or(items[i]->min_extent_scaled());
+				needed = std::max(needed, natural.*cross);
 			}
-			extent.*cross = std::min(extent.*cross,needed);
+			extent.*cross = cross_c.clamp(needed);
 		}
-		if(limits.get_pending().*free_main) extent.*main = measure_pair(extent.*cross).total;
-		if(sizing_ == layout::sizing::prefer) extent.max(get_prefer_content_extent().value_or(math::vec2{}));
+		if(!main_c.tight()){
+			extent.*main = main_c.clamp(measure_pair(extent.*cross).total);
+		}
 		return limits.clamp(extent);
 	}
 
 	void layout_elem() override{
 		elem::layout_elem();
-		layout_children(sizing_);
-
+		layout_children();
 	}
 };
 

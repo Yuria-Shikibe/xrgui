@@ -101,12 +101,6 @@ struct elem_slot_interface_schema : elem_slot_kind<T>{
 		});
 	}
 
-	void set_prefer_extent(element_type& element, math::vec2 ext){
-		slot_kind::for_elem(element, [ext](elem& elem_child){
-			elem_child.assign_prefer_extent(ext);
-		});
-	}
-
 	void on_context_sync_bind(element_type& element){
 		slot_kind::for_elem(element, [](auto& elem_child){
 			if constexpr(requires{
@@ -147,14 +141,14 @@ struct elem_slot_interface_schema : elem_slot_kind<T>{
 		);
 	}
 
-	bool resize(element_type& element, math::vec2 size, propagate_mask temp_mask){
+	bool resize_for_layout(element_type& element, math::vec2 size){
 		return slot_kind::elem_or(
 			element,
 			[](){
 				return true;
 			},
-			[size, temp_mask](elem& elem_child){
-				return elem_child.resize(size, temp_mask);
+			[size](elem& elem_child){
+				return elem_child.resize_for_layout(size);
 			}
 		);
 	}
@@ -196,11 +190,10 @@ static_assert(requires(
 	layout::constraints bound){
 	interface.update(item, 0.f);
 	interface.layout_elem(item);
-	interface.set_prefer_extent(item, {});
 	interface.on_context_sync_bind(item);
 	interface.update_abs_src(item, {});
 	interface.pre_acq_size(item, bound);
-	interface.resize(item, {}, propagate_mask::none);
+	interface.resize_for_layout(item, {});
 	interface.get_extent(item);
 });
 }
@@ -265,10 +258,6 @@ struct elem_slot_access : elem_slot_kind<ElementType>{
 		interface.layout_elem(item);
 	}
 
-	static void set_prefer_extent(interface_type& interface, element_type& item, math::vec2 ext){
-		interface.set_prefer_extent(item, ext);
-	}
-
 	static void on_context_sync_bind(interface_type& interface, element_type& item){
 		interface.on_context_sync_bind(item);
 	}
@@ -309,8 +298,8 @@ struct elem_slot_access : elem_slot_kind<ElementType>{
 		return interface.pre_acq_size(item, bound);
 	}
 
-	static bool resize(interface_type& interface, element_type& item, const math::vec2 size, propagate_mask temp_mask){
-		return interface.resize(item, size, temp_mask);
+	static bool resize_for_layout(interface_type& interface, element_type& item, const math::vec2 size){
+		return interface.resize_for_layout(item, size);
 	}
 
 	[[nodiscard]] static math::vec2 get_extent(const interface_type& interface, const element_type& item) noexcept{

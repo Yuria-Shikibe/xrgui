@@ -10,20 +10,22 @@ math::vec2 overlay::get_overlay_extent(const math::vec2 scene_viewport_size) con
 	using namespace layout;
 
 	const auto& spec = layout_config.extent;
-	auto rst = spec.resolve({1,1}, {}, scene_viewport_size);
+	const auto scale = layout_config.scaling;
+	auto rst = spec.resolve(scale, {}, scene_viewport_size);
 	if(spec.width.pending() || spec.height.pending()){
 		constraints limits{
-			spec.width.pending() ? at_most(scene_viewport_size.x) : exact(rst.x),
-			spec.height.pending() ? at_most(scene_viewport_size.y) : exact(rst.y)};
-		rst = spec.resolve({1,1}, element->pre_acquire_size(limits).value_or(scene_viewport_size), scene_viewport_size);
+			spec.width.pending() || spec.width.source == size_source::aspect
+				? at_most(scene_viewport_size.x) : exact(rst.x),
+			spec.height.pending() || spec.height.source == size_source::aspect
+				? at_most(scene_viewport_size.y) : exact(rst.y)};
+		rst = spec.resolve(scale, element->pre_acquire_size(limits).value_or(scene_viewport_size), scene_viewport_size);
 	}
-	element->restriction_extent = rst;
-	element->assign_prefer_extent(rst.inf_to0());
 	return rst;
 }
 
 void overlay::update_bound(const rect scene_viewport) const{
-	const auto sz = get_overlay_extent(scene_viewport.extent()) * layout_config.scaling;
+	element->set_scaling_for_layout(layout_config.scaling);
+	const auto sz = get_overlay_extent(scene_viewport.extent());
 	const auto off = layout_config.absolute_offset + layout_config.scaling_offset * scene_viewport.extent();
 
 	rect allocated_region{tags::from_extent, off, sz};
@@ -31,7 +33,7 @@ void overlay::update_bound(const rect scene_viewport) const{
 	const auto embed = align::transform_offset(layout_config.align, scene_viewport.extent(), allocated_region);
 
 	element->set_rel_pos(embed);
-	element->resize(allocated_region.extent());
+	element->resize_for_layout(allocated_region.extent());
 	element->update_abs_src(scene_viewport.src);
 	element->try_layout();
 }
@@ -104,14 +106,29 @@ void overlay_manager::update(float delta_in_tick){
 	});
 
 	for (overlay* value : active_stack_){
-		if(value->layout_changed){
-			value->layout_changed = false;
-			value->update_bound(last_vp_);
-			value->get()->try_layout();
-		}
 		value->get()->update(delta_in_tick);
 	}
+}
 
+bool overlay_manager::has_dirty_layout() const noexcept{
+	for(const overlay* value : active_stack_){
+		if(value->layout_changed || value->get()->layout_state.is_dirty()){
+			return true;
+		}
+	}
+	return false;
+}
+
+void overlay_manager::layout_dirty(){
+	for(overlay* value : active_stack_){
+		if(value->layout_changed || value->get()->layout_state.is_dirty()){
+			if(value->layout_changed){
+				value->layout_changed = false;
+				value->get()->layout_state.mark_self_dirty();
+			}
+			value->update_bound(last_vp_);
+		}
+	}
 }
 
 events::dispatch_result overlay_manager::on_esc() noexcept{

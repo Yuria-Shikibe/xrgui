@@ -20,9 +20,8 @@ private:
 	bool wrap_{}, reverse_{};
 	template <typename T>
 	void change(T& field, T value){
-		if(util::try_modify(field, value)) notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		if(util::try_modify(field, value)) invalidate_layout_content();
 	}
-	layout::sizing sizing_{};
 
 public:
 	[[nodiscard]] inline sequence(scene& scene, elem* parent, const layout::directional_layout_specifier policy)
@@ -57,14 +56,8 @@ public:
 		return policy_;
 	}
 
-	void set_sizing(layout::sizing value){ change(sizing_,value); }
-
 	[[nodiscard]] inline layout::direction get_direction() const noexcept override{
 		return policy_.self();
-	}
-
-	[[nodiscard]] inline layout::sizing get_sizing() const noexcept{
-		return sizing_;
 	}
 
 	void layout_elem() override;
@@ -82,7 +75,7 @@ protected:
 				return policy_.cache_from(policy);
 			},
 			[this](const auto&){
-				notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+				invalidate_layout_content();
 			}
 		);
 	}

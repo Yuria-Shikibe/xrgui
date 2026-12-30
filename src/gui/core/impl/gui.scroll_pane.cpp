@@ -67,12 +67,20 @@ namespace mo_yanxi::gui{
 		const auto trans = e.local_delta() * get_vel_clamp();
 
 		const auto blank = get_viewport_extent() - math::vec2{bar_hori_length(), bar_vert_length()};
-		auto rst = scroll_.base + (trans / blank) * scrollable_extent();
+		const auto scroll_max = scrollable_extent();
+		auto rst = scroll_.base;
+		if(is_hori_scroll_enabled() && blank.x > 0.001f){
+			rst.x += (trans.x / blank.x) * scroll_max.x;
+		} else if(!is_hori_scroll_enabled()){
+			rst.x = 0.f;
+		}
+		if(is_vert_scroll_enabled() && blank.y > 0.001f){
+			rst.y += (trans.y / blank.y) * scroll_max.y;
+		} else if(!is_vert_scroll_enabled()){
+			rst.y = 0.f;
+		}
 
-		if(!is_hori_scroll_enabled()) rst.x = 0;
-		if(!is_vert_scroll_enabled()) rst.y = 0;
-
-		rst.clamp_xy({}, scrollable_extent());
+		rst.clamp_xy({}, scroll_max);
 
 		if(util::try_modify(scroll_.temp, rst)){
 			require_scene_cursor_update();
@@ -165,9 +173,10 @@ namespace mo_yanxi::gui{
 		if(!drawer)return;
 		call_stack_builder.push_call_enter(*this, [](const scroll_adaptor_base& s, const draw_call_param& p) static -> draw_call_param {
 			const rect bound = s.content_bound_abs();
+			const rect clipped = bound.intersection_with(p.draw_bound);
 			return {
-					.current_subject = p.draw_bound.overlap_exclusive(bound) ? &s : nullptr,
-					.draw_bound = bound,
+					.current_subject = !clipped.is_roughly_zero_area(0.01f) ? &s : nullptr,
+					.draw_bound = clipped,
 					.opacity_scl = s.bar_draw_opacity(p.opacity_scl)
 				};
 		});

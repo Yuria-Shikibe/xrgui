@@ -30,9 +30,11 @@ private:
 	float drag_progress_{0.f};
 
 	void update_separator(){
-		set_head_size(layout::fill(separator_position_.base));
-		set_body_size(layout::fill(1.f - separator_position_.base));
-		notify_isolated_layout_changed();
+		bool changed = util::try_modify(item_size[0], layout::fill(separator_position_.base));
+		changed |= util::try_modify(item_size[1], layout::fill(1.f - separator_position_.base));
+		if(changed){
+			invalidate_layout_content();
+		}
 	}
 
 	void move_separator(math::vec2 delta){

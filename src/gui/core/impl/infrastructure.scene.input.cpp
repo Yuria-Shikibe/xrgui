@@ -253,21 +253,6 @@ events::dispatch_result scene_input_dispatcher::dispatch_pointer_button(input_ha
 	using namespace input_handle;
 	auto [c, a, m] = k;
 
-	if(state_.has_passthrough_mouse_capture()){
-		if(a == act::press){
-			state_.set_mouse_capture(c, state_.inputs_.cursor_pos(), mouse_capture_owner::passthrough);
-		}
-
-		if(a == act::release){
-			state_.clear_mouse_capture(c);
-			if(!state_.has_passthrough_mouse_capture()){
-				state_.request_cursor_update();
-			}
-		}
-
-		return events::dispatch_result::unhandled;
-	}
-
 	const auto cursor_scene_pos = state_.inputs_.cursor_pos();
 	if(auto* captured_target = state_.mouse_states_[c].capture_target();
 		captured_target != nullptr && a == act::release){
@@ -297,11 +282,29 @@ events::dispatch_result scene_input_dispatcher::dispatch_pointer_button(input_ha
 			state_.request_cursor_update();
 		}
 		return control.result();
-	}else if(state_.focus_cursor_){
-		auto path = state_.inbounds_.get_cur();
-		auto audio_route = state_.make_audio_route_scope(path);
+	}
+
+	if(state_.has_passthrough_mouse_capture()){
+		if(a == act::press){
+			state_.set_mouse_capture(c, state_.inputs_.cursor_pos(), mouse_capture_owner::passthrough);
+		}
+
+		if(a == act::release){
+			state_.clear_mouse_capture(c);
+			if(!state_.has_passthrough_mouse_capture()){
+				state_.request_cursor_update();
+			}
+		}
+
+		return events::dispatch_result::unhandled;
+	}
+
+	if(state_.focus_cursor_){
+		auto path = scene_event_router::collect_ancestor_path(*state_.focus_cursor_);
+		auto route = std::span<elem* const>{path};
+		auto audio_route = state_.make_audio_route_scope(route);
 		const auto control = scene_event_router::dispatch_path(
-			path,
+			route,
 			pointer_event_type(a),
 			[&](elem& current){
 				return events::pointer_button_event{
@@ -338,6 +341,7 @@ events::dispatch_result scene_input_dispatcher::dispatch_pointer_button(input_ha
 	}
 
 	if(a == act::press){
+		state_.switch_last_inbound_click(nullptr);
 		state_.set_mouse_capture(c, state_.inputs_.cursor_pos(), mouse_capture_owner::passthrough);
 	}
 
@@ -781,7 +785,7 @@ void input_state::update_inbounds(){
 	auto& frontend = inbounds_.get_cur();
 	auto& backend = inbounds_.get_bak();
 
-	if(frontend.size() == backend.size() && (frontend.empty() || frontend.back() == backend.back()))return;
+	if(frontend == backend)return;
 
 	auto [i1, i2] = std::ranges::mismatch(frontend, backend);
 
@@ -848,7 +852,7 @@ input_state::cursor_update_result input_state::update_cursor(overlay_manager& ov
 
 	const auto rng = get_inbounds();
 	std::array cursor_points{inputs_.last_cursor_pos(), get_cursor_pos()};
-	util::transform_scene2local(rng, std::span<math::vec2>{cursor_points});
+	util::transform_scene2local(*focus_cursor_, std::span<math::vec2>{cursor_points});
 	scene_input_dispatcher dispatcher{*this};
 
 	for(const auto& [i, state] : mouse_states_ | std::views::enumerate){
@@ -857,7 +861,7 @@ input_state::cursor_update_result input_state::update_cursor(overlay_manager& ov
 	}
 
 	const auto rst = dispatcher.dispatch_cursor_move(
-		rng,
+		{},
 		std::span<const math::vec2, 2>{cursor_points});
 
 	return {rst, get_cursor_style(cursor_points[1])};
@@ -878,8 +882,7 @@ style::cursor_style input_state::get_cursor_style() const{
 	if(has_passthrough_mouse_capture() || !focus_cursor_){
 		return fallback_cursor_style_;
 	}
-	auto cursor_transformed = inputs_.cursor_pos();
-	util::transform_scene2local(get_inbounds(), std::span{&cursor_transformed, 1});
+	const auto cursor_transformed = util::transform_scene2local(*focus_cursor_, inputs_.cursor_pos());
 
 	auto style = focus_cursor_->get_cursor_type(cursor_transformed);
 	if(focus_cursor_->has_tooltip_builder()){

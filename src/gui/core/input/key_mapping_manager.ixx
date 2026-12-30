@@ -142,11 +142,17 @@ public:
 
 	void reset_active_inputs() noexcept{
 		isInbound = false;
+		const bool main_was_active = main_binds.is_activated();
 		main_binds.deactivate();
-		main_binds.activate();
+		if(main_was_active){
+			main_binds.activate();
+		}
 		for(auto& subInput : subInputs | std::views::values){
+			const bool was_active = subInput->is_activated();
 			subInput->deactivate();
-			subInput->activate();
+			if(was_active){
+				subInput->activate();
+			}
 		}
 	}
 

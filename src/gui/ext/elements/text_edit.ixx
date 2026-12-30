@@ -69,7 +69,6 @@ protected:
 	typesetting::glyph_layout glyph_layout_{};
 	text_render_cache render_cache_{};
 
-	layout::sizing sizing_{};
 	text_edit_change_type change_mark_{};
 	text_edit_view_type view_mode_{text_edit_view_type::fix};
 	bool is_idle_{true};
@@ -226,42 +225,52 @@ public:
 	void set_view_type(text_edit_view_type type){
 		if(util::try_modify(view_mode_, type)){
 			change_mark_ |= text_edit_change_type::max_extent | text_edit_change_type::config;
-			notify_isolated_layout_changed();
+			invalidate_layout(layout_invalidation::self_and_ancestors);
 		}
 	}
 
 #pragma region TypeSetting_Settings
 	align::pos text_entire_align{align::pos::top_left};
 
-	[[nodiscard]] layout::sizing get_sizing() const noexcept{ return sizing_; }
-
-	void set_sizing(const layout::sizing sizing){
-		if(util::try_modify(sizing_, sizing)){
-			notify_isolated_layout_changed();
-		}
-	}
-
 	[[nodiscard]] math::vec2 get_scale() const noexcept{ return scale_; }
 
 	void set_scale(const math::vec2 scale){
 		if(util::try_modify(scale_, scale)){
 			change_mark_ |= text_edit_change_type::max_extent;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
 	void set_apply_tokens(const bool allow){
 		if(util::try_modify(apply_tokens_, allow)){
 			change_mark_ |= text_edit_change_type::text;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
 	void set_typesetting_config(const typesetting::layout_config& config){
 		if(util::try_modify(layout_config_, config)){
 			change_mark_ |= text_edit_change_type::config;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
+	}
+
+	template <typename T>
+	void set_typesetting_config(T typesetting::layout_config::* proj, const std::type_identity_t<T>& value){
+		if(util::try_modify(std::invoke(proj, layout_config_), value)){
+			change_mark_ |= text_edit_change_type::config;
+			invalidate_layout_content();
+		}
+	}
+
+	void set_font_size(const float px){
+		if(px > 0.f){
+			set_typesetting_config(&typesetting::layout_config::default_font_size, math::optional_vec2<float>{px, px});
+		}
+	}
+
+	[[nodiscard]] math::vec2 get_font_size() const noexcept{
+		return layout_config_.get_default_font_size();
 	}
 
 	[[nodiscard]] graphic::color get_draw_scl_color(float opacityScl) const noexcept{
@@ -297,7 +306,8 @@ public:
 				is_idle_ = false;
 			}
 			change_mark_ |= text_edit_change_type::text;
-			notify_isolated_layout_changed();
+			if(is_scrollable_mode()) invalidate_layout_self();
+			else invalidate_layout_content();
 
 			if(view_mode_ == text_edit_view_type::dyn)get_scene().update_cursor_type();
 
@@ -436,7 +446,8 @@ protected:
 		return change_mark_ != text_edit_change_type::none;
 	}
 
-	bool resize_impl(const math::vec2 size) override;
+	void on_resized() override;
+	math::vec2 measure_text_(math::vec2 bound);
 	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override;
 	text_layout_result layout_text(math::vec2 bound);
 

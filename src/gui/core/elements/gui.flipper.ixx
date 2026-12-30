@@ -13,8 +13,6 @@ struct flipper : elem{
 	std::size_t current_active_index_{};
 
 private:
-	layout::sizing sizing_{};
-
 	elem_ptr& get_active_elem_ptr(){
 		return candidates_[current_active_index_];
 	}
@@ -32,21 +30,6 @@ public:
 		return *get_active_elem_ptr();
 	}
 
-	[[nodiscard]] layout::sizing get_sizing() const noexcept{
-		return sizing_;
-	}
-
-	void set_sizing(const layout::sizing sizing){
-		if(util::try_modify(sizing_, sizing)){
-			notify_layout_changed(propagate_mask::upper);
-			if(sizing == layout::sizing::assigned){
-				layout_state.intercept_lower_to_isolated = true;
-			} else{
-				layout_state.intercept_lower_to_isolated = false;
-			}
-		}
-	}
-
 	template <std::derived_from<elem> E, typename... Args>
 		requires (std::constructible_from<E, scene&, elem*, Args...>)
 	E& emplace(std::size_t index, Args&&... args){
@@ -56,6 +39,8 @@ public:
 		candidates_[index] = elem_ptr{get_scene(), this, std::in_place_type<E>, std::forward<Args>(args)...};
 		if(index != current_active_index_){
 			candidates_[index]->on_display_state_changed(false, false);
+		} else{
+			invalidate_layout_content();
 		}
 		return static_cast<E&>(*candidates_[index]);
 	}
@@ -68,6 +53,8 @@ public:
 		candidates_[index] = elem_ptr{get_scene(), this, std::forward<Fn>(init), std::forward<Args>(args)...};
 		if(index != current_active_index_){
 			candidates_[index]->on_display_state_changed(false, false);
+		} else{
+			invalidate_layout_content();
 		}
 		return static_cast<elem_init_func_create_t<Fn>&>(*candidates_[index]);
 	}
@@ -89,6 +76,7 @@ public:
 	void layout_elem() override{
 		elem::layout_elem();
 		if(auto* active = get_active_elem_ptr().get()){
+			active->resize_for_layout(content_extent());
 			active->try_layout();
 		}
 	}
@@ -106,15 +94,10 @@ public:
 	}
 
 protected:
-	bool resize_impl(const math::vec2 size) override{
-		if(elem::resize_impl(size)){
-			if(auto* active = get_active_elem_ptr().get()){
-				restrict_child(*active);
-			}
-
-			return true;
+	void on_resized() override{
+		if(auto* active = get_active_elem_ptr().get()){
+			active->resize_for_layout(content_extent());
 		}
-		return false;
 	}
 
 public:
@@ -143,9 +126,10 @@ public:
 			current_active_index_ = index;
 			auto& cur = *get_active_elem_ptr();
 			cur.on_display_state_changed(this->is_at_display_stage(), false);
-			restrict_child(cur);
+			cur.resize_for_layout(content_extent());
+			cur.layout_state.mark_self_dirty();
 			cur.update_abs_src(content_src_pos_abs());
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
@@ -162,16 +146,11 @@ public:
 
 protected:
 	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
-		if(sizing_ == layout::sizing::assigned) return std::nullopt;
-
 		auto* active = get_active_elem_ptr().get();
 		if(active == nullptr){
 			return std::nullopt;
 		}
-		auto rst = active->pre_acquire_size(extent);
-		if(!rst) return rst;
-		return util::select_prefer_extent(sizing_ == layout::sizing::prefer, rst.value(),
-			get_prefer_extent());
+		return active->pre_acquire_size(extent);
 	}
 };
 }

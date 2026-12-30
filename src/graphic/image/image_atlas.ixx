@@ -185,6 +185,7 @@ struct allocated_image_load_description {
     math::urect region{};
     image_lease allocation;
     std::uint64_t ticket{};
+    std::uint8_t plane_index{};
 };
 
 struct mip_slice {
@@ -392,12 +393,35 @@ export template <bool Track> struct basic_image_register_result {
 
 export using image_register_result = basic_image_register_result<false>;
 
+export struct image_plane_config {
+    VkClearColorValue clear_color{};
+    VkFormat format{VK_FORMAT_UNDEFINED};
+};
+
 export struct image_page_config {
     math::usize2 extent{DefaultTexturePageSize};
     VkClearColorValue clear_color{};
     VkFormat format{};
     std::uint32_t margin{4};
     image_page_usage usage{image_page_usage::regular};
+    std::uint8_t plane_count{1};
+    std::array<image_plane_config, max_atlas_planes> planes{};
+};
+
+export struct gpu_plane_view {
+    VkImage image{};
+    std::array<VkImageView, vk::texture::max_storage_mip_views> storage_mip_views{};
+    std::array<std::byte, 4> padding{};
+    VkFormat format{VK_FORMAT_UNDEFINED};
+};
+
+export struct gpu_multi_plane_target {
+    allocated_image_region region{};
+    std::array<gpu_plane_view, max_atlas_planes> planes{};
+    std::uint8_t plane_count{};
+    std::uint32_t mip_levels{};
+    math::urect rect{};
+    math::usize2 footprint{};
 };
 
 export struct gpu_atlas_target {
@@ -440,6 +464,8 @@ struct image_page {
 
     image_page_usage usage() const noexcept { return config_.usage; }
 
+    std::uint8_t plane_count() const noexcept { return config_.plane_count; }
+
     sampler_descriptor_index default_sampler_index() const noexcept { return sampler_; }
 
     bool matches(const image_page_config &other) const noexcept;
@@ -456,10 +482,19 @@ struct image_page {
 
     allocated_image_region async_allocate(image_load_description desc);
 
+    allocated_image_region allocate_multi_plane(
+        math::usize2 extent,
+        std::span<std::pair<std::uint8_t, image_load_description>> uploads);
+
     gpu_atlas_target allocate_for_gpu(math::usize2 extent);
+
+    gpu_multi_plane_target allocate_planes_for_gpu(math::usize2 extent, std::uint8_t expected_uploads = 0);
 
     void publish_gpu_target(const image_lease &allocation, image_load_status status = image_load_status::ready,
                             std::exception_ptr error = {});
+
+    void publish_gpu_plane(const image_lease &allocation, image_load_status status = image_load_status::ready,
+                           std::exception_ptr error = {});
 
     tracked_allocated_image_region async_allocate(tracked_image_load_description desc) {
         return tracked_allocated_image_region{async_allocate(image_load_description{std::move(desc.raw)})};

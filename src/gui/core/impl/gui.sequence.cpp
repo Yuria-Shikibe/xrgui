@@ -20,25 +20,27 @@ sequence::entry sequence::measure_item(adaptor_type& slot, math::vec2 available)
 	const float scale = get_scaling().*main;
 	const auto inner = available.copy().fdim(margin);
 	const auto spec = cell.size;
-	const bool stretch = !wrap_ && cell.align_self.value_or(alignment_) == layout::item_align::stretch;
+	const bool stretch = !wrap_ && (cell.align_self.value_or(alignment_) == layout::item_align::stretch || cell.cross.is_fill());
 	const auto aspect = layout::size_source::aspect;
 	if(spec.source == aspect && cell.cross.source == aspect) throw layout::illegal_layout{"cyclic aspect"};
 	float other = stretch ? inner.*cross : layout::pending_size;
 	if(!cell.cross.pending() && cell.cross.source != aspect)
-		other = cell.cross.resolve(get_scaling().*cross,other,inner.*cross,layout::pending_size);
+		other = cell.cross.resolve(get_scaling().*cross, other, inner.*cross, layout::pending_size);
 	float natural{};
 	if(spec.pending() || (spec.source == layout::size_source::relative && !std::isfinite(inner.*main)) ||
 		(spec.source == aspect && !std::isfinite(other))){
 		layout::constraints bounds;
 		bounds.set_cross(get_direction(), other);
-		const auto desired = e.pre_acquire_size(bounds).value_or(e.extent_raw().get_minimum_size());
+		const auto desired = e.pre_acquire_size(bounds).value_or(e.min_extent_scaled());
 		natural = desired.*main;
 		if(!std::isfinite(other)) other = desired.*cross;
 	}
-	const auto lo = e.extent_raw().get_minimum_size().*main;
-	const auto hi = e.extent_raw().get_maximum_size().*main;
-	const float basis = spec.resolve(scale, natural, inner.*main, other);
-	return {&slot, {basis+margin.*main, {lo+margin.*main,hi+margin.*main},spec.growth,spec.contraction},
+	const auto spec_lim = spec.scaled_limits(scale);
+	const float lo = std::max(e.min_extent_scaled().*main, spec_lim.min);
+	const float hi = std::max(lo, std::min(e.max_extent_scaled().*main, spec_lim.max));
+	const float basis = spec.resolve_basis(scale, natural, inner.*main, other);
+	return {&slot, {basis + margin.*main, {lo + margin.*main, std::isfinite(hi) ? hi + margin.*main : layout::pending_size},
+	        spec.growth, spec.contraction},
 	        cell.pad.pre*scale, cell.pad.post*scale};
 }
 
@@ -47,6 +49,8 @@ math::vec2 sequence::flow(layout::constraints limits, bool arrange){
 	const auto policy = get_direction();
 	const auto [cross,main] = get_vec_ptr(policy);
 	const auto [cross_pending,main_pending] = get_vec_ptr<bool>(policy);
+	const auto main_c = policy == direction::horizontal ? limits.x : limits.y;
+	const auto cross_c = policy == direction::horizontal ? limits.y : limits.x;
 	const auto available = limits.potential_extent();
 	const auto loose = limits.get_pending();
 	const float gap = gap_ * get_scaling().*main;
@@ -77,9 +81,9 @@ math::vec2 sequence::flow(layout::constraints limits, bool arrange){
 			minimum += extra + current.main.minimum();
 		}
 		auto items = std::span<allocation_item>{sizes.data()+start,end-start};
-		float target = available.*main;
-		if(loose.*main_pending && !wrap_) target = std::min(target,natural);
-		const auto result = allocate(items,std::fdim(target,spaces));
+		const float target_outer = main_c.clamp(natural);
+		const float target_inner = std::isfinite(target_outer) ? std::fdim(target_outer, spaces) : pending_size;
+		const auto result = allocate(items, target_inner);
 		float thickness{};
 		for(auto i=start; i<end; ++i){
 			auto& item = entries[i];
@@ -89,24 +93,25 @@ math::vec2 sequence::flow(layout::constraints limits, bool arrange){
 			const float inner_main = std::fdim(sizes[i].length,margin.*main);
 			const bool stretch = c.align_self.value_or(alignment_) == item_align::stretch;
 			float measured{};
-			if(c.cross.pending() && (wrap_ || loose.*cross_pending || !stretch)){
+			if((c.cross.pending() || c.cross.is_fill()) && (wrap_ || loose.*cross_pending || !stretch)){
 				constraints bounds;
 				bounds.set_main(policy,inner_main);
-				measured = e.pre_acquire_size(bounds).value_or(e.extent_raw().get_minimum_size()).*cross;
+				measured = e.pre_acquire_size(bounds).value_or(e.min_extent_scaled()).*cross;
 			}
-			const auto& raw = e.extent_raw();
-			item.cross = std::clamp(c.cross.resolve(get_scaling().*cross,measured,available.*cross,inner_main),
-				raw.get_minimum_size().*cross,raw.get_maximum_size().*cross) + margin.*cross;
+			const float cross_avail = std::isfinite(available.*cross) ? std::fdim(available.*cross, margin.*cross) : pending_size;
+			const float cross_val = c.cross.resolve(get_scaling().*cross, measured, cross_avail, inner_main);
+			item.cross = std::clamp(cross_val, e.min_extent_scaled().*cross, e.max_extent_scaled().*cross) + margin.*cross;
 			thickness = std::max(thickness,item.cross);
 		}
-		if(!wrap_ && !loose.*cross_pending) thickness = available.*cross;
+		if(!wrap_){
+			thickness = cross_c.clamp(thickness);
+		}
 		const auto mode = end == entries.size() ? last_justify_.value_or(justify_) : justify_;
 		lines.push_back({start,end,thickness,distribute(mode,result.spare,end-start)});
 		desired.*main = std::max(desired.*main,result.used + spaces);
 		desired.*cross += thickness + (start ? line_gap : 0);
 		start = end;
 	}
-	if(sizing_ == sizing::prefer) desired.max(get_prefer_content_extent().value_or(math::vec2{}));
 	desired = limits.clamp(desired);
 	if(!arrange) return desired;
 
@@ -117,18 +122,18 @@ math::vec2 sequence::flow(layout::constraints limits, bool arrange){
 		for(auto i=band.begin; i<band.end; ++i){
 			auto& item = entries[i];
 			auto& c = item.slot->cell;
-			auto& e = *item.slot->element;
 			if(i != band.begin) cursor += entries[i-1].after + item.before + gap + band.alignment.gap;
 			const auto alignment = c.align_self.value_or(alignment_);
 			math::vec2 origin{}, extent{};
 			extent.*main = sizes[i].length;
-			extent.*cross = alignment == item_align::stretch && c.cross.pending() ? band.thickness : item.cross;
+			extent.*cross = ((alignment == item_align::stretch && c.cross.pending()) || c.cross.is_fill())
+				? band.thickness : item.cross;
 			const float spare = band.thickness - extent.*cross;
 			origin.*main = cursor;
 			origin.*cross = across + (alignment == item_align::center ? spare/2 : alignment == item_align::end ? spare : 0);
-			c.allocated_region = {tags::from_extent,origin,extent};
+			item.slot->allocated_region = {tags::from_extent,origin,extent};
 			item.slot->apply(*this);
-			if(!is_pos_smooth()) c.update_relative_src(e,content_src_pos_abs());
+			if(!is_pos_smooth()) item.slot->update_relative_src(content_src_pos_abs());
 			cursor += extent.*main;
 		}
 		across += reverse_ ? -line_gap : band.thickness + line_gap;
@@ -142,13 +147,6 @@ std::optional<math::vec2> sequence::pre_acquire_size_impl(layout::constraints li
 
 void sequence::layout_elem(){
 	elem::layout_elem();
-	const auto bounds = clip_border_from(restriction_extent,border_extent());
-	if(sizing_ != layout::sizing::assigned && !bounds.tight()){
-		auto measure = bounds;
-		const auto axis = wrap_ ? layout::transpose_layout(get_direction()) : get_direction();
-		measure.set_cross(axis,content_extent().*layout::get_vec_ptr(axis).cross);
-		resize(flow(measure,false) + border_extent(),propagate_mask::force_upper);
-	}
 	flow(content_extent(),true);
 	refresh_overflowed_state_from_children();
 }

@@ -43,7 +43,11 @@ set_config("spec_mo_yanxi_utility_path", path.join(current_dir, "external/mo_yan
 
 includes("modules/graphic_types.lua")
 includes("modules/platform_shader_support.lua")
-includes("external/**/xmake.lua")
+includes(
+    "external/mo_yanxi_vulkan_wrapper/xmake.lua",
+    "external/mo_yanxi_react_flow/xmake.lua",
+    "external/shader_builder/xmake.lua"
+)
 
 target("xrgui.shader")
     set_kind("static")
@@ -525,19 +529,46 @@ task("xrgui.gen_slang")
     })
 task_end()
 
+local cdb_normalizer = path.join(current_dir, "properties/tool/normalize_compile_commands.py")
+local cdb_path = path.join(root_dir, "compile_commands.json")
+
+-- Bind to the application's preferred target. The native generator opens its
+-- output before collecting build commands and closes it only at the very end.
+rule("xrgui.cdb")
+    before_buildcmd(function (target)
+        if target:data("plugin.project.kind") ~= "compile_commands" or not target:has_tool("cxx", "cl") then
+            return
+        end
+        import("core.base.option")
+        if option.taskname() ~= "project" or path.absolute(option.get("outputdir")) ~= root_dir then
+            return
+        end
+        local preferred = path.absolute(target:autogendir())
+        os.atexit(function (ok)
+            if ok then
+                os.execv("py", {cdb_normalizer, cdb_path, "--prefer-dir", preferred})
+            end
+        end)
+    end)
+rule_end()
+
 task("xrgui.gen_cdb")
     on_run(function ()
-        local database = path.join(root_dir, "compile_commands.json")
-
+        import("core.base.task")
+        import("core.project.project")
+        local staging = os.tmpfile()
+        os.mkdir(staging)
+        os.atexit(function () os.tryrm(staging) end)
         cprint("${bright}[xrgui.gen_cdb]${clear} export compile_commands.json")
-        os.vrunv(os.programfile(), {"project", "-k", "compile_commands"}, {
-            curdir = root_dir,
-            envs = {XMAKE_IN_PROJECT_GENERATOR = "true"}
-        })
-        cprint("${bright}[xrgui.gen_cdb]${clear} validate C++ module interfaces")
-        local normalizer = path.join(current_dir, "properties/tool/normalize_compile_commands.py")
-        local result = os.iorunv("py", {normalizer, database}, {curdir = root_dir})
-        cprint("${color.success}%s", result:trim())
+        task.run("project", {kind = "compile_commands", outputdir = staging})
+        local args = {cdb_normalizer, path.join(staging, "compile_commands.json"), "--output", cdb_path}
+        for _, target in ipairs(project.ordertargets()) do
+            if target:rule("xrgui.cdb") then
+                table.join2(args, {"--prefer-dir", path.absolute(target:autogendir())})
+                break
+            end
+        end
+        os.execv("py", args, {curdir = root_dir})
     end)
 
     set_menu({

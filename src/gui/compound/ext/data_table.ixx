@@ -609,7 +609,7 @@ public:
 
 		if(last_modified_col != no_modified){
 			if(table.set_col_temp_size(last_modified_col, event.local_delta().x)){
-				notify_isolated_layout_changed();
+				invalidate_layout_self();
 			}
 			ctx.consume(*this);
 			return;

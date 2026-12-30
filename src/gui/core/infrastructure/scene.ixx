@@ -46,7 +46,6 @@ export import mo_yanxi.i18n.text_tree.react_flow;
 
 import mo_yanxi.flat_set;
 import mo_yanxi.fixed_vector;
-import mo_yanxi.double_buffer;
 
 namespace mo_yanxi::gui{
 std::thread::id exchange_scene_thread(scene& s, std::thread::id id);
@@ -426,7 +425,8 @@ private:
 	thread_pool worker_pool_{};
 	UI_TRANSIENT scene_submodule::input_state input_handler_{get_heap_allocator()};
 
-	UI_MERGE_ON_JOIN UI_MAIN_THREAD_ACCESS_ONLY double_buffer<linear_flat_set<mr::heap_vector<elem*>>> independent_layouts_{mr::heap_allocator<elem*>{get_heap_allocator()}};
+	UI_MERGE_ON_JOIN UI_MAIN_THREAD_ACCESS_ONLY linear_flat_set<mr::heap_vector<elem*>> dirty_layout_roots_{mr::heap_allocator<elem*>{get_heap_allocator()}};
+	UI_TRANSIENT UI_MAIN_THREAD_ACCESS_ONLY mr::heap_vector<elem*> active_layout_roots_{mr::heap_allocator<elem*>{get_heap_allocator()}};
 
 #pragma region Updates
 
@@ -870,9 +870,9 @@ public:
 private:
 #pragma endregion
 
-	void add_isolated_layout_update(elem* element){
+	void schedule_dirty_layout_root(elem* element){
 		assert(is_on_scene_thread(*this));
-		independent_layouts_.get_bak().insert(element);
+		dirty_layout_roots_.insert(element);
 	}
 
 private:
@@ -893,9 +893,9 @@ private:
 		target.collect_retired_elements();
 		target.check_ref_count_zero_();
 		{
-			target.independent_layouts_.swap();
-			independent_layouts_.get_bak().merge(target.independent_layouts_.get_cur());
-			target.independent_layouts_.clear();
+			dirty_layout_roots_.merge(target.dirty_layout_roots_);
+			target.dirty_layout_roots_.clear();
+			target.active_layout_roots_.clear();
 		}
 
 		{

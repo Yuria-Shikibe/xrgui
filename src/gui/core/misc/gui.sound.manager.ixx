@@ -49,7 +49,7 @@ export struct asset_group_deleter{
 
 export using asset_group_handle = mo_yanxi::referenced_ptr<asset_group, asset_group_deleter>;
 
-export class asset_group final : public mo_yanxi::referenced_object_atomic{
+export class asset_group final : public mo_yanxi::main_thread_referenced_object{
 	std::vector<audio::audio_asset_handle> assets_{};
 
 public:

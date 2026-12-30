@@ -279,7 +279,7 @@ void elem::unbind_style() {
 
 void elem::refresh_style_metrics_() {
 	const auto inset = style_ ? style_.query_metrics({{this}}).total_inset() : border_t{};
-	if(util::try_modify(style_border_cache_, inset)) notify_layout_changed(propagate_mask::all_force);
+	if(util::try_modify(style_border_cache_, inset)) invalidate_layout(layout_invalidation::self_and_ancestors);
 }
 
 void elem::apply_style_(style::style_handle<elem> next) {
@@ -352,36 +352,63 @@ void elem::detach_from_scene() noexcept{
 	parent_ = nullptr;
 }
 
-void elem::notify_layout_changed(propagate_mask propagation){
-	if(check_propagate_satisfy(propagation, propagate_mask::local)) layout_state.notify_self_changed();
-
-	if(parent_){
-		const bool force_upper = check_propagate_satisfy(propagation, propagate_mask::force_upper);
-		if(force_upper || (check_propagate_satisfy(propagation, propagate_mask::super) && layout_state.is_broadcastable(
-			propagate_mask::super))){
-			if(parent_->layout_state.notify_children_changed(force_upper)){
-				if(parent_->layout_state.intercept_lower_to_isolated){
-					parent_->notify_isolated_layout_changed();
-				} else{
-					parent_->notify_layout_changed(propagation - propagate_mask::child);
-				}
-			}
-		}
+void elem::schedule_layout_root_() noexcept{
+	if(parent_ == nullptr){
+		return;
 	}
+	get_scene().schedule_dirty_layout_root(this);
+}
 
-	if(check_propagate_satisfy(propagation, propagate_mask::child) && layout_state.is_broadcastable(
-		propagate_mask::child)){
-		for(auto&& element : exposed_children()){
-			if(element->layout_state.notify_parent_changed()){
-				element->notify_layout_changed(propagation - propagate_mask::super);
-			}
+void elem::propagate_layout_dirty_upward_() noexcept{
+	elem* cur = parent_;
+	while(cur != nullptr){
+		cur->layout_state.mark_subtree_dirty();
+		if(cur->layout_state.is_relayout_boundary()){
+			cur->schedule_layout_root_();
+			return;
 		}
+		cur = cur->parent_;
 	}
 }
 
-void elem::notify_isolated_layout_changed(){
-	layout_state.notify_self_changed();
-	get_scene().add_isolated_layout_update(this);
+void elem::mark_subtree_self_dirty_() noexcept{
+	layout_state.mark_self_dirty();
+	for(auto&& elem_wrapper : collect_children()){
+		elem_wrapper.for_each([](elem& child){
+			child.mark_subtree_self_dirty_();
+		});
+	}
+}
+
+void elem::invalidate_layout(const layout_invalidation mode) noexcept{
+	switch(mode){
+	case layout_invalidation::self:
+		layout_state.mark_self_dirty();
+		schedule_layout_root_();
+		break;
+
+	case layout_invalidation::ancestors:
+		propagate_layout_dirty_upward_();
+		break;
+
+	case layout_invalidation::self_and_ancestors:
+		layout_state.mark_self_dirty();
+		if(parent_ == nullptr){
+			schedule_layout_root_();
+		} else{
+			propagate_layout_dirty_upward_();
+		}
+		break;
+
+	case layout_invalidation::subtree_and_ancestors:
+		mark_subtree_self_dirty_();
+		if(parent_ == nullptr){
+			schedule_layout_root_();
+		} else{
+			propagate_layout_dirty_upward_();
+		}
+		break;
+	}
 }
 
 bool elem::update_abs_src(math::vec2 parent_content_src) noexcept{

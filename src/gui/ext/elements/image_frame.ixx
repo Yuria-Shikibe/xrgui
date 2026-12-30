@@ -120,6 +120,21 @@ protected:
 		}
 		return nullptr;
 	}
+
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
+		const auto* region = get_region();
+		if(!region || !region->drawable) return std::nullopt;
+		const auto pref = region->drawable->get_preferred_extent();
+		if(!pref) return std::nullopt;
+		const math::vec2 scaled = pref.value_or() * get_scaling();
+		if(scaled.x <= 0.f || scaled.y <= 0.f) return std::nullopt;
+		const math::vec2 pot = extent.potential_extent();
+		if(extent.x.bounded() || extent.y.bounded()){
+			const math::vec2 box{extent.x.bounded() ? pot.x : scaled.x, extent.y.bounded() ? pot.y : scaled.y};
+			return extent.clamp(align::embed_to(align::scale::fit_smaller, scaled, box));
+		}
+		return extent.clamp(scaled);
+	}
 };
 
 
@@ -159,7 +174,24 @@ public:
 
 	void set_drawable(T icon) noexcept{
 		drawable_ = std::move(icon);
+		invalidate_layout_content();
 	}
+
+protected:
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
+		const auto pref = drawable_.get_preferred_extent();
+		if(!pref) return std::nullopt;
+		const math::vec2 scaled = pref.value_or() * get_scaling();
+		if(scaled.x <= 0.f || scaled.y <= 0.f) return std::nullopt;
+		const math::vec2 pot = extent.potential_extent();
+		if(extent.x.bounded() || extent.y.bounded()){
+			const math::vec2 box{extent.x.bounded() ? pot.x : scaled.x, extent.y.bounded() ? pot.y : scaled.y};
+			return extent.clamp(align::embed_to(align::scale::fit_smaller, scaled, box));
+		}
+		return extent.clamp(scaled);
+	}
+
+public:
 
 	void record_draw_layer(draw_recorder& call_stack_builder) const override{
 		elem::record_draw_layer(call_stack_builder);

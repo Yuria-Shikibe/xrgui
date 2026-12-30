@@ -235,9 +235,6 @@ struct pie_menu_layout_metrics{
 	const pie_menu_config& config){
 	const math::vec2 fallback = sanitize_pie_menu_extent(config.item_extent, {});
 	if(item != nullptr){
-		if(auto extent = item->get_prefer_extent()){
-			return sanitize_pie_menu_extent(*extent, fallback);
-		}
 		if(auto extent = item->pre_acquire_size({layout::pending_size, layout::pending_size})){
 			return sanitize_pie_menu_extent(*extent, fallback);
 		}
@@ -525,10 +522,10 @@ private:
 	}
 
 	bool refresh_layout_metrics_if_needed(const bool notify_layout = true){
-		if(layout_state.is_children_changed() || !item_extents_match_layout()){
+		if(layout_state.is_subtree_dirty() || !item_extents_match_layout()){
 			recompute_layout_metrics_from_children();
 			if(notify_layout){
-				notify_isolated_layout_changed();
+				invalidate_layout_self();
 			}
 			return true;
 		}
@@ -599,7 +596,7 @@ private:
 					.center_offset = item_direction_(i) * std::max(config_.item_radius, 0.f)
 				};
 			const math::vec2 item_center = center + item_layout.center_offset;
-			child.resize(item_layout.extent, propagate_mask::none);
+			child.resize_for_layout(item_layout.extent);
 			child.set_rel_pos(item_center - item_layout.extent * .5f);
 			child.update_abs_src(content_src_pos_abs());
 			child.try_layout();
@@ -741,12 +738,8 @@ public:
 	}
 
 protected:
-	bool resize_impl(const math::vec2 size) override{
-		if(elem::resize_impl(size)){
-			position_items();
-			return true;
-		}
-		return false;
+	void on_resized() override{
+		position_items();
 	}
 
 	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
@@ -757,7 +750,7 @@ public:
 	elem& push_item(pie_menu_item&& item){
 		auto& result = append_item(std::move(item));
 		recompute_layout_metrics_from_children();
-		notify_isolated_layout_changed();
+		invalidate_layout_self();
 		return result;
 	}
 

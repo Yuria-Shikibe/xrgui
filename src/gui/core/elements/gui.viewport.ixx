@@ -50,13 +50,9 @@ namespace mo_yanxi::gui{
 		}
 
 	protected:
-		inline bool resize_impl(const math::vec2 size) override{
-			if(elem::resize_impl(size)){
-				auto [x, y] = this->content_extent();
-				camera.resize_screen(x, y);
-				return true;
-			}
-			return false;
+		inline void on_resized() override{
+			auto [x, y] = this->content_extent();
+			camera.resize_screen(x, y);
 		}
 	public:
 

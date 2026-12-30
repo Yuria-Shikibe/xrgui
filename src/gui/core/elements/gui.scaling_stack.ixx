@@ -8,8 +8,7 @@ namespace mo_yanxi::gui{
 	export struct scaling_stack : celled_group<stack_cell_adaptor>{
 		[[nodiscard]] inline scaling_stack(scene& scene, elem* parent)
 			: universal_group<layout::scaled_cell>(scene, parent){
-			
-			layout_state.intercept_lower_to_isolated = true;
+			set_relayout_boundary(true);
 		}
 
 		inline void layout_elem() override{
@@ -46,10 +45,10 @@ namespace mo_yanxi::gui{
 			auto region = math::frect{tags::from_extent, src, size};
 
 			region.src = align::transform_offset(adaptor.cell.region_align, bound, region);
-			adaptor.cell.allocated_region = region;
+			adaptor.allocated_region = region;
 
 			adaptor.apply(*this);
-			if(!is_pos_smooth())adaptor.cell.update_relative_src(*adaptor.element, content_src_pos_abs());
+			if(!is_pos_smooth())adaptor.update_relative_src(content_src_pos_abs());
 		}
 	};
 
@@ -75,11 +74,12 @@ namespace mo_yanxi::gui{
 			mode_ = mode;
 			anchor_ = anchor;
 			minimum_ = std::clamp(minimum,0.f,1.f);
-			notify_isolated_layout_changed();
+			invalidate_layout_self();
 		}
 		void set_design_size(std::optional<math::vec2> value){
 			design_ = value;
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+			set_relayout_boundary(design_.has_value());
+			invalidate_layout(layout_invalidation::self_and_ancestors);
 		}
 		elem& insert(std::size_t where,elem_ptr&& p) override {
 			if(!children_.empty()) throw layout::illegal_layout{"fit_box accepts one subtree"};
@@ -93,8 +93,7 @@ namespace mo_yanxi::gui{
 			if(children_.empty() || front().is_collapsed()) return;
 			auto& child = front();
 			const auto size = natural_size();
-			child.restriction_extent = size;
-			child.resize(size,propagate_mask::lower);
+			child.resize_for_layout(size);
 			child.set_rel_pos({});
 			child.update_abs_src(content_src_pos_abs());
 			child.try_layout();

@@ -56,7 +56,6 @@ public:
 	[[nodiscard]] collapser(scene& scene, elem* parent, const layout::directional_layout_specifier direction)
 	: head_body_base(scene, parent, direction){
 		interactivity = gui::interactivity_flag::enabled;
-		layout_state.intercept_lower_to_isolated = true;
 		item_size[0] = layout::content();
 		item_size[1] = layout::content();
 
@@ -114,8 +113,7 @@ public:
 
 	void layout_elem() override{
 		elem::layout_elem();
-		layout_children(layout::sizing::assigned);
-
+		layout_children();
 	}
 
 	inline void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override{

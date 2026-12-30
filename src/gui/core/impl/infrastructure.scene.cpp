@@ -129,7 +129,12 @@ void scene::drop_(const elem* target) noexcept{
 	if(forked_scene_worker_)forked_scene_worker_->cancel_owner(target);
 	action_queue_.erase(target);
 
-	independent_layouts_.get_bak().erase(const_cast<elem*>(target));
+	dirty_layout_roots_.erase(const_cast<elem*>(target));
+	for(elem*& active : active_layout_roots_){
+		if(active == target){
+			active = nullptr;
+		}
+	}
 }
 
 void scene::resize(const math::frect region){
@@ -230,8 +235,19 @@ events::dispatch_result scene::handle_input_event(const input_handle::input_even
 		default:
 			std::unreachable();
 		}
+		if(input_handler_.cursor_update_requested()){
+			auto [op, style] = input_handler_.update_cursor(overlay_manager_, tooltip_manager_, root());
+			static_cast<void>(op);
+			current_cursor_drawers_ = resources_->cursor_collection_manager.get_drawers(style);
+		}
 		const auto rst = input_handler_.handle_mouse_input(event.input_key);
-		update_cursor_type();
+		if(input_handler_.cursor_update_requested()){
+			auto [op, style] = input_handler_.update_cursor(overlay_manager_, tooltip_manager_, root());
+			static_cast<void>(op);
+			current_cursor_drawers_ = resources_->cursor_collection_manager.get_drawers(style);
+		}else{
+			update_cursor_type();
+		}
 		return rst;
 	}
 	case input_event_type::input_scroll:{
@@ -305,20 +321,43 @@ void scene::layout(){
 	}
 	for(auto* owner : dynamic_style_metrics_) owner->refresh_style_metrics_();
 
-	independent_layouts_.swap();
 	auto& rt = root();
-	while(rt.layout_state.is_changed() || rt.layout_state.is_children_changed() || !independent_layouts_.get_cur().empty()){
-		for(const auto layout : independent_layouts_.get_cur()){
-			layout->try_layout();
-		}
-		independent_layouts_.get_cur().clear();
+	const auto has_pending_work = [&]() noexcept{
+		return rt.layout_state.is_dirty()
+			|| !dirty_layout_roots_.empty()
+			|| overlay_manager_.has_dirty_layout()
+			|| tooltip_manager_.has_dirty_layout();
+	};
 
-		rt.try_layout();
-
-		count++;
-		if(count > 8){
-
+	while(has_pending_work()){
+		if(++count > 8){
+			active_layout_roots_.clear();
 			throw std::runtime_error("Bad Layout: Iteration Too Many Times");
+		}
+
+		if(rt.layout_state.is_dirty()){
+			rt.try_layout();
+		}
+
+		overlay_manager_.layout_dirty();
+		tooltip_manager_.layout_dirty(get_cursor_pos());
+
+		if(!dirty_layout_roots_.empty()){
+			active_layout_roots_.assign(dirty_layout_roots_.begin(), dirty_layout_roots_.end());
+			dirty_layout_roots_.clear();
+
+			std::ranges::sort(active_layout_roots_, {}, [](const elem* e) noexcept{
+				return e->get_altitude();
+			});
+
+			for(std::size_t i = 0; i < active_layout_roots_.size(); ++i){
+				if(elem* target = active_layout_roots_[i]){
+					if(!target->is_collapsed()){
+						target->try_layout();
+					}
+				}
+			}
+			active_layout_roots_.clear();
 		}
 	}
 

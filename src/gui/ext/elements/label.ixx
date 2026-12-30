@@ -98,8 +98,6 @@ private:
 	text_render_cache render_cache_{};
 	text_transform_config transform_config_{};
 
-	layout::sizing sizing_{};
-
 protected:
 	change_type change_mark_{};
 
@@ -123,16 +121,6 @@ public:
 		return text_color_scl.copy().mul_a((is_disabled() ? .5f : 1.f) * opacityScl);
 	}
 
-	[[nodiscard]] inline layout::sizing get_sizing() const noexcept{
-		return sizing_;
-	}
-
-	inline void set_sizing(const layout::sizing sizing){
-		if(util::try_modify(sizing_, sizing)){
-			notify_isolated_layout_changed();
-		}
-	}
-
 #pragma region LabelSetter
 
 	[[nodiscard]] inline label_fit_type get_fit_type() const noexcept{
@@ -143,7 +131,7 @@ public:
 	inline void set_fit_type(const label_fit_type type){
 		if(util::try_modify(fit_type_, type)){
 			change_mark_ |= change_type::max_extent | change_type::config;
-			notify_isolated_layout_changed();
+			invalidate_layout(layout_invalidation::self_and_ancestors);
 		}
 	}
 
@@ -166,14 +154,14 @@ public:
 	inline void set_tokenized_text(typesetting::tokenized_text&& tokenized_text){
 		if(util::try_modify(tokenized_text_, std::move(tokenized_text))){
 			change_mark_ |= change_type::text;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
 	inline void set_tokenized_text(const typesetting::tokenized_text& tokenized_text){
 		if(util::try_modify(tokenized_text_, tokenized_text)){
 			change_mark_ |= change_type::text;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
@@ -191,14 +179,14 @@ public:
 
 		if(rot_changed_axis){
 			change_mark_ |= change_type::max_extent;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
 	inline void set_typesetting_config(const typesetting::layout_config& config){
 		if(util::try_modify(layout_config_, config)){
 			change_mark_ |= change_type::config;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
@@ -206,7 +194,7 @@ public:
 	void set_typesetting_config(T typesetting::layout_config::* proj, const T& value){
 		if(util::try_modify(std::invoke(proj, layout_config_), value)){
 			change_mark_ |= change_type::config;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
@@ -214,22 +202,25 @@ public:
 	void set_typesetting_config(T typesetting::layout_config::* proj, T&& value){
 		if(util::try_modify(std::invoke(proj, layout_config_), value)){
 			change_mark_ |= change_type::config;
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
+	}
+
+	inline void set_font_size(const float px){
+		if(px > 0.f){
+			set_typesetting_config(&typesetting::layout_config::default_font_size, math::optional_vec2<float>{px, px});
+		}
+	}
+
+	[[nodiscard]] inline math::vec2 get_font_size() const noexcept{
+		return layout_config_.get_default_font_size();
 	}
 
 #pragma endregion
 
 	inline void layout_elem() override{
 		elem::layout_elem();
-		if(is_layout_expired_()){
-			auto maxSz = restriction_extent.potential_extent();
-
-			const auto resutlSz = layout_text(maxSz.fdim(border_extent()));
-			if(resutlSz.updated && !resutlSz.required_extent.equals(content_extent())){
-				notify_layout_changed(propagate_mask::force_upper);
-			}
-		}
+		layout_text(content_extent());
 	}
 
 	inline void record_draw_layer(draw_recorder& call_stack_builder) const override{
@@ -246,52 +237,69 @@ public:
 
 protected:
 
-	inline bool resize_impl(const math::vec2 size) override{
-		if(elem::resize_impl(size)){
-			layout_text(content_extent());
-			return true;
+	inline void on_resized() override{
+		layout_text(content_extent());
+	}
+
+	inline math::vec2 measure_text_(math::vec2 bound){
+		const bool swap_axes = transform_config_.is_vertical();
+		const math::vec2 abs_scale = math::vec2{std::abs(transform_config_.scale.x), std::abs(transform_config_.scale.y)} * get_scaling();
+		math::vec2 local_bound = (fit_type_ != label_fit_type::fix)
+			? mo_yanxi::math::vectors::constant2<float>::inf_positive_vec2
+			: bound;
+		if(fit_type_ == label_fit_type::fix && local_bound.area() < 32.0f) return {};
+		if(swap_axes) local_bound.swap_xy();
+		if(abs_scale.x > 0.0001f && abs_scale.y > 0.0001f){
+			local_bound /= abs_scale;
 		}
-		return false;
+		if(!is_layout_expired_() && layout_config_.max_extent == local_bound){
+			math::vec2 ext = glyph_layout_.extent * abs_scale;
+			if(swap_axes) ext.swap_xy();
+			return ext;
+		}
+		auto cfg = layout_config_;
+		cfg.set_max_extent(local_bound);
+		typesetting::glyph_layout probe{};
+		get_scene().resources().object_pool.acquire<typesetting::layout_context>()->layout(tokenized_text_, cfg, probe);
+		math::vec2 ext = probe.extent * abs_scale;
+		if(swap_axes) ext.swap_xy();
+		return ext;
 	}
 
 	inline std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
-		if(get_sizing() == layout::sizing::assigned){
-			return std::nullopt;
-		}
-
 		if(fit_type_ == label_fit_type::fix){
-			const auto text_size = layout_text(extent.potential_extent());
-			extent.apply(text_size.required_extent);
-		} else if(fit_type_ == label_fit_type::scl){
-
-			const auto text_size = layout_text(mo_yanxi::math::vectors::constant2<float>::inf_positive_vec2);
-			math::vec2 nat_ext = text_size.required_extent;
-			math::vec2 pot_ext = extent.potential_extent();
-
-			bool x_det = !std::isinf(pot_ext.x);
-			bool y_det = !std::isinf(pot_ext.y);
-
-			math::vec2 target_ext = nat_ext;
-			if(x_det && !y_det && nat_ext.x > 0.0001f){
-				float ratio = pot_ext.x / nat_ext.x;
-				target_ext = {pot_ext.x, nat_ext.y * ratio};
-			} else if(!x_det && y_det && nat_ext.y > 0.0001f){
-				float ratio = pot_ext.y / nat_ext.y;
-				target_ext = {nat_ext.x * ratio, pot_ext.y};
-			} else if(x_det && y_det){
-
-				float ratio = align::get_fit_embed_scale(nat_ext, pot_ext);
-				target_ext = {nat_ext.x * ratio, nat_ext.y * ratio};
-			}
-
-
-			target_ext = target_ext.min(max_fit_scale_bound);
-			extent.apply(target_ext);
+			return extent.clamp(measure_text_(extent.potential_extent()));
 		}
-
-		const auto ext = extent.potential_extent().inf_to0();
-		return util::select_prefer_extent(get_sizing() == layout::sizing::prefer, ext,
-			get_prefer_content_extent());
+		const math::vec2 nat_ext = measure_text_(mo_yanxi::math::vectors::constant2<float>::inf_positive_vec2);
+		if(fit_type_ == label_fit_type::fit){
+			math::vec2 target = nat_ext;
+			const math::vec2 cap = extent.potential_extent().min(max_fit_scale_bound);
+			if(std::isfinite(cap.x) || std::isfinite(cap.y)){
+				const math::vec2 box{std::isfinite(cap.x) ? cap.x : nat_ext.x, std::isfinite(cap.y) ? cap.y : nat_ext.y};
+				target = align::embed_to(align::scale::fit_smaller, nat_ext, box);
+			}
+			return extent.clamp(target);
+		}
+		// label_fit_type::scl
+		const math::vec2 pot_ext = extent.potential_extent();
+		const bool x_tight = extent.x.tight();
+		const bool y_tight = extent.y.tight();
+		math::vec2 target_ext = nat_ext;
+		if(x_tight && !y_tight && nat_ext.x > 0.0001f){
+			const float ratio = pot_ext.x / nat_ext.x;
+			target_ext = {pot_ext.x, nat_ext.y * ratio};
+		} else if(!x_tight && y_tight && nat_ext.y > 0.0001f){
+			const float ratio = pot_ext.y / nat_ext.y;
+			target_ext = {nat_ext.x * ratio, pot_ext.y};
+		} else if(x_tight && y_tight){
+			const float ratio = align::get_fit_embed_scale(nat_ext, pot_ext);
+			target_ext = {nat_ext.x * ratio, nat_ext.y * ratio};
+		} else if(extent.x.bounded() || extent.y.bounded()){
+			const math::vec2 box{extent.x.bounded() ? pot_ext.x : nat_ext.x, extent.y.bounded() ? pot_ext.y : nat_ext.y};
+			target_ext = align::embed_to(align::scale::fit_smaller, nat_ext, box);
+		}
+		target_ext = target_ext.min(max_fit_scale_bound);
+		return extent.clamp(target_ext);
 	}
 
 
@@ -401,7 +409,7 @@ private:
 	void update_tokenized_text_(StrTy&& str) {
 		tokenized_text_.reset(std::forward<StrTy>(str), tokenize_tag_);
 		change_mark_ |= change_type::text;
-		notify_isolated_layout_changed();
+		invalidate_layout_content();
 	}
 
 public:

@@ -232,7 +232,7 @@ export template<class T> struct constant {
 
 export template<class T> using reactive = react_flow::flexible_value_holder<T>;
 
-template<class T> struct theme_storage : referenced_value_atomic {
+template<class T> struct theme_storage : main_thread_referenced_object {
 	T value;
 	explicit theme_storage(T v) : value(std::move(v)) {}
 };

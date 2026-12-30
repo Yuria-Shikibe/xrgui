@@ -223,6 +223,10 @@ public:
 
 	void update(float delta_in_tick);
 
+	[[nodiscard]] bool has_dirty_layout() const noexcept;
+
+	void layout_dirty();
+
 	events::dispatch_result on_esc() noexcept;
 };
 }

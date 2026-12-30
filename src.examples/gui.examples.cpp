@@ -161,7 +161,6 @@ public:
 	[[nodiscard]] fps_counter_label(scene& scene, elem* parent)
 		: label(scene, parent){
 		interactivity = interactivity_flag::disabled;
-		set_sizing(layout::sizing::assigned);
 		set_fit_type(label_fit_type::scl);
 		set_max_extent({160.f, 44.f});
 		auto pad = gui::border_t{};
@@ -305,7 +304,7 @@ struct csv_file_reader : head_body{
 								table.set_style();
 								table.get_item() = cpd::data_table_desc::from_csv(p, '|');
 								table.get_item().try_update_glyph_layouts();
-								table.notify_isolated_layout_changed();
+								table.invalidate_layout_self();
 							}
 						};
 					context.report_progress(1u, 1u);
@@ -344,7 +343,6 @@ public:
 
 	[[nodiscard]] csv_file_reader(scene& scene, elem* parent)
 		: head_body(scene, parent){
-		set_sizing(layout::sizing::assigned);
 
 		create_head([this](button<direct_label>& b){
 			b.set_tokenized_text({"Select File"});
@@ -746,7 +744,7 @@ ui_outputs build_main_ui(
 						};
 						md::append_markdown_file(seq, path, std::move(config));
 						seq._debug_identity = 114;
-						seq.notify_isolated_layout_changed();
+						seq.invalidate_layout_self();
 					}
 				},
 				test_entry{
@@ -754,7 +752,6 @@ ui_outputs build_main_ui(
 						pane.set_style();
 						pane.set_overlay_bar(true);
 						auto& t = pane.get_elem();
-						t.set_sizing(layout::sizing::prefer);
 						t.set_style();
 						t.template_cell.set_pad(4);
 
@@ -762,7 +759,6 @@ ui_outputs build_main_ui(
 						}).cell().set_size({60, 60});
 
 						t.create_back([](gui::sequence& e){
-							e.set_sizing(layout::sizing::assigned);
 							e.template_cell.set_size(layout::aspect());
 							e.template_cell.set_pad({4, 4});
 							util::sync_set_elem_style(e, style::family_variant::accepted);
@@ -793,7 +789,6 @@ ui_outputs build_main_ui(
 				},
 				test_entry{
 					"flex wrap", [](split_pane& p){
-						p.set_sizing(layout::sizing::assigned);
 						p.set_layout_spec(layout::direction::horizontal);
 						p.create_head([](scroll_adaptor<flex_wrap>& pane){
 							pane.set_style();
@@ -803,7 +798,6 @@ ui_outputs build_main_ui(
 							auto& wrap = pane.get_elem();
 							// wrap.set_style();
 							wrap.set_layout_spec(layout::direction::horizontal);
-							wrap.set_sizing(layout::sizing::intrinsic);
 							wrap.set_line_gap(12.f);
 							wrap.set_gap(16.f);
 
@@ -843,7 +837,7 @@ ui_outputs build_main_ui(
 				test_entry{
 					"csv", [](cpd::data_table& table){
 						table.get_item() = cpd::data_table_desc::from_csv(LR"(assets/test.csv)");
-						table.notify_isolated_layout_changed();
+						table.invalidate_layout_self();
 					}
 				},
 				test_entry{
@@ -878,6 +872,7 @@ ui_outputs build_main_ui(
 							}).cell().set_size(60);
 
 							sequence.create_back([&](cpd::numeric_input_area<int>& area){
+								area.configure({.minimum = 0, .maximum = 100, .buttons = true});
 							}).cell().set_size(80);
 
 							{
@@ -908,7 +903,6 @@ ui_outputs build_main_ui(
 						sequence& s = pane.get_elem();
 						pane.set_style();
 
-						s.set_sizing(layout::sizing::prefer);
 						s.template_cell.fit_content();
 						s.template_cell.pad = {16, 4};
 						s.set_has_smooth_pos_animation(false);
@@ -1068,7 +1062,6 @@ ui_outputs build_main_ui(
 							layout::directional_layout_specifier::fixed(layout::direction::horizontal));
 
 						s.set_style();
-						s.set_sizing(layout::sizing::prefer);
 						s.template_cell.fit_content();
 						s.template_cell.set_pad({6.f});
 
@@ -1137,7 +1130,6 @@ ui_outputs build_main_ui(
 				},
 				test_entry{
 					"menu", [](menu& menu){
-						menu.set_sizing(layout::sizing::assigned);
 						menu.set_head_size(90);
 						menu.set_style();
 						menu.get_head_template_cell().fit_content().set_pad({4, 4});
@@ -1150,7 +1142,6 @@ ui_outputs build_main_ui(
 									e.set_text(std::format("chunk by {}", i));
 								}, [&](sequence& e){
 									e.set_has_smooth_pos_animation(true);
-									e.set_sizing(layout::sizing::assigned);
 									e.template_cell.set_pad({4, 4});
 									for(int j = 0; j < i + 1; ++j){
 										e.emplace_back<elem>();
@@ -1161,14 +1152,12 @@ ui_outputs build_main_ui(
 				},
 				test_entry{
 					"pie menu", [](pie_menu_demo_area& area){
-						area.set_sizing(layout::sizing::prefer);
 					}
 				},
 				test_entry{
 					"table/check box", [](scroll_adaptor<table>& pane){
 						{
 							auto& table = pane.get_item();
-							table.set_sizing(layout::sizing::prefer);
 							table.set_entire_align(align::pos::center);
 							table.template_cell.pad.set(4);
 
@@ -1299,7 +1288,6 @@ ui_outputs build_main_ui(
 								repeat_track{8, {layout::fill(), {4, 4}}}
 							});
 								table.set_has_smooth_pos_animation(true);
-								table.set_sizing(layout::sizing::prefer);
 								table.emplace_back<elem>().cell().extent = {
 										{.type = grid_extent_type::src_extent, .desc = {0, 2},},
 										{.type = grid_extent_type::src_extent, .desc = {0, 1},},
@@ -1360,14 +1348,11 @@ Edge Cases:
 4. Colon in arg: {log:Time:12:00} (Name="log", Arg="Time:12:00")
 )";
 
-						table.set_sizing(layout::sizing::assigned);
 						using namespace std::literals;
 						table.create_head([](split_pane& inner){
-							inner.set_sizing(layout::sizing::assigned);
 							inner.create_head([](scroll_adaptor<label>& p){
 								auto& l = p.get_elem();
 								l.set_style();
-								l.set_sizing(layout::sizing::prefer);
 								l.set_fit(false);
 								l.set_text(test_text);
 							});
@@ -1376,7 +1361,6 @@ Edge Cases:
 								auto& l = p.get_elem();
 								l.set_style();
 								l.set_tokenizer_tag(typesetting::tokenize_tag::raw);
-								l.set_sizing(layout::sizing::prefer);
 								l.set_fit(false);
 								l.set_text(test_text);
 								p.set_layout_spec(layout::layout_specifier::fixed(layout::direction::horizontal));
@@ -1386,12 +1370,10 @@ Edge Cases:
 
 
 						table.create_body([](split_pane& inner){
-							inner.set_sizing(layout::sizing::assigned);
 							inner.create_head([](scroll_adaptor<gui::label>& label){
 								{
 									auto& l = label.get_item();
 									l.set_style();
-									l.set_sizing(layout::sizing::prefer);
 									l.set_fit(false);
 									l.set_typesetting_config(typesetting::layout_config{
 											.direction = typesetting::layout_direction::rtl,
@@ -1404,7 +1386,6 @@ Edge Cases:
 								{
 									auto& l = label.get_item();
 									l.set_style();
-									l.set_sizing(layout::sizing::prefer);
 									l.set_fit(false);
 									l.set_typesetting_config(typesetting::layout_config{
 											.direction = typesetting::layout_direction::btt
@@ -1425,7 +1406,6 @@ Edge Cases:
 						table.set_layout_spec(
 							layout::directional_layout_specifier::fixed(layout::direction::vertical));
 						table.template_cell.set_pad({16, 16});
-						table.set_sizing(layout::sizing::assigned);
 						struct picker : cpd::precise_color_picker{
 							std::add_pointer_t<make_style_result::node_type> prov;
 							using precise_color_picker::precise_color_picker;
@@ -1452,7 +1432,6 @@ Edge Cases:
 							layout::direction::vertical, "Speed", 50.f);
 						hdl->get_slider().set_smooth_drag(true);
 						hdl->get_slider().set_progress(math::map(1.f, 0.f, 3.f, 0.f, 1.f));
-						hdl->set_sizing(layout::sizing::assigned);
 						hdl->set_max_extent({std::numeric_limits<float>::infinity(), 140});
 						hdl->set_style(style::family_variant::solid);
 
@@ -1486,11 +1465,9 @@ Edge Cases:
 	mroot.set_style();
 
 	const auto menu_hdl = mroot.emplace_back<menu>(layout::direction::horizontal, [](head_body_no_invariant& m){
-		m.set_sizing(layout::sizing::assigned);
 		m.set_style();
 
 		m.create_head([](direct_label& l){
-			l.set_sizing(layout::sizing::assigned);
 			l.set_fit_type(label_fit_type::scl);
 			l.set_style();
 			l.text_entire_align = align::pos::center;
@@ -1520,7 +1497,6 @@ Edge Cases:
 			l.set_style();
 		});
 	});
-	menu_hdl->set_sizing(layout::sizing::assigned);
 	menu_hdl->set_head_size(layout::fixed(100));
 	menu_hdl.cell().region_scale = {.0f, .0f, .8f, 1.f};
 	menu_hdl.cell().region_align = align::pos::left;

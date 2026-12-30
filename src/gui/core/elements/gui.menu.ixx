@@ -37,7 +37,6 @@ private:
 			sequence.set_layout_spec(layout::transpose_layout(get_layout_specifier()));
 			sequence.interactivity = interactivity_flag::children_only;
 			sequence.set_style();
-			sequence.set_sizing(layout::sizing::prefer);
 		}, layout::transpose_layout(get_layout_specifier()));
 		items[1] = std::move(default_content);
 	}
@@ -142,8 +141,10 @@ public:
 			}
 		}
 
-		notify_layout_changed(propagate_mask::lower);
-		notify_isolated_layout_changed();
+		if(new_item){
+			new_item->layout_state.mark_self_dirty();
+		}
+		invalidate_layout_content();
 		if(current_showing_ != entries.size()){
 			get_button_pane().get_elem().exposed_children()[current_showing_]->set_toggled(false);
 		}

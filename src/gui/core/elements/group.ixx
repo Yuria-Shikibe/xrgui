@@ -52,10 +52,6 @@ protected:
 		util::try_modify(overflowed_state_, state);
 	}
 
-	virtual void notify_layout_changed_on_element_change(){
-		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
-	}
-
 public:
 	[[nodiscard]] basic_group(scene& scene, elem* parent)
 		: elem(scene, parent){
@@ -73,7 +69,7 @@ public:
 			overflowed_state_ = overflowed_state::fully_wrapped;
 		}
 
-		notify_layout_changed_on_element_change();
+		invalidate_layout_content();
 	}
 
 	virtual void erase_afterward(std::size_t where){
@@ -83,7 +79,7 @@ public:
 		p->detach_from_scene_recursively();
 		expired_.push_back(std::move(p));
 
-		notify_layout_changed_on_element_change();
+		invalidate_layout_content();
 	}
 
 	virtual void erase_instantly(std::size_t where){
@@ -91,7 +87,7 @@ public:
 
 		children_.erase(where);
 
-		notify_layout_changed_on_element_change();
+		invalidate_layout_content();
 	}
 
 	virtual elem_ptr exchange(std::size_t where, elem_ptr&& elem, bool force_isolated_notify){
@@ -103,9 +99,9 @@ public:
 		auto& e = *elem;
 		auto rst = children_.exchange(where, std::move(elem));
 		if(force_isolated_notify){
-			notify_isolated_layout_changed();
+			invalidate_layout_self();
 		} else{
-			notify_layout_changed_on_element_change();
+			invalidate_layout_content();
 		}
 		on_element_add(e);
 
@@ -127,7 +123,7 @@ public:
 	virtual elem& insert(std::size_t where, elem_ptr&& elemPtr){
 		elem& e = children_.insert(std::min<std::size_t>(where, children_.size()), std::move(elemPtr));
 		e.set_parent(this);
-		notify_layout_changed_on_element_change();
+		invalidate_layout_content();
 		on_element_add(e);
 
 		return e;
@@ -217,12 +213,6 @@ public:
 		});
 	}
 
-protected:
-
-	bool resize_impl(const math::vec2 size) override{
-		return elem::resize_impl(size);
-	}
-
 #pragma endregion
 
 #pragma region Access
@@ -235,14 +225,14 @@ public:
 		return overflowed_state_ == overflowed_state::ignore;
 	}
 
-	void set_clip(bool enabled){ set_overflow_ignored(!enabled); notify_isolated_layout_changed(); }
+	void set_clip(bool enabled){ set_overflow_ignored(!enabled); invalidate_layout_self(); }
 
 	void set_overflow_ignored(const bool ignore){
 		if(ignore){
 			util::try_modify(overflowed_state_, overflowed_state::ignore);
 		} else if(overflowed_state_ == overflowed_state::ignore){
 			overflowed_state_ = overflowed_state::fully_wrapped;
-			notify_isolated_layout_changed();
+			invalidate_layout_self();
 		}
 	}
 
@@ -287,9 +277,7 @@ export
 struct loose_group : basic_group{
 	[[nodiscard]] loose_group(scene& scene, elem* parent)
 		: basic_group(scene, parent){
-		layout_state.ignore_children();
-		layout_state.inherent_broadcast_mask -= propagate_mask::child;
-		layout_state.intercept_lower_to_isolated = true;
+		set_relayout_boundary(true);
 	}
 
 	void layout_elem() override{
@@ -301,12 +289,6 @@ struct loose_group : basic_group{
 		elem::layout_elem();
 		refresh_overflowed_state_from_children();
 	}
-
-protected:
-	void notify_layout_changed_on_element_change() override{
-		notify_isolated_layout_changed();
-	}
-
 };
 
 }

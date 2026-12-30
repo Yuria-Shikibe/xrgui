@@ -6,26 +6,7 @@ module mo_yanxi.gui.infrastructure;
 import mo_yanxi.gui.action.elem;
 
 namespace mo_yanxi::gui::tooltip{
-void tooltip_instance::update_layout(const tooltip_manager& manager, math::vec2 cursor_pos){
-	assert(owner != nullptr);
-
-	const auto policy = owner->tooltip_get_align_config();
-
-	//TODO bound element to the scene region?
-	element->restriction_extent = policy.extent;
-	if(policy.extent.tight()){
-		element->set_prefer_extent(policy.extent.potential_extent());
-	}
-
-
-	if(element->layout_state.check_any_changed()){
-		auto sz = element->pre_acquire_size(policy.extent).value_or(
-			policy.extent.potential_extent().inf_to0().clamp_xy({60, 60}, element->get_scene().get_region().extent()));
-		element->resize(sz);
-
-		element->layout_elem();
-	}
-
+void tooltip_instance::update_position(const align_config& policy, const math::vec2 cursor_pos){
 	const auto elemOffset = align::get_offset_of(policy.align, element->extent());
 	math::vec2 followOffset{elemOffset};
 
@@ -58,6 +39,27 @@ void tooltip_instance::update_layout(const tooltip_manager& manager, math::vec2 
 	element->update_abs_src({});
 }
 
+void tooltip_instance::update_position(const math::vec2 cursor_pos){
+	assert(owner != nullptr);
+	update_position(owner->tooltip_get_align_config(), cursor_pos);
+}
+
+void tooltip_instance::update_layout(const math::vec2 cursor_pos){
+	assert(owner != nullptr);
+
+	const auto policy = owner->tooltip_get_align_config();
+
+	if(element->layout_state.is_dirty()){
+		auto sz = element->pre_acquire_size(policy.extent).value_or(
+			policy.extent.potential_extent().inf_to0().clamp_xy({60, 60}, element->get_scene().get_region().extent()));
+		element->resize_for_layout(sz);
+
+		element->layout_elem();
+	}
+
+	update_position(policy, cursor_pos);
+}
+
 tooltip_instance& tooltip_manager::append_tooltip(
 	spawner& owner,
 	bool belowScene,
@@ -73,7 +75,8 @@ tooltip_instance& tooltip_manager::append_tooltip(spawner& owner, elem_ptr&& ele
 	auto& scene = owner.tooltip_get_scene();
 	elem->element_channel_ = elem_tree_channel::tooltip;
 	auto& val = actives_.emplace_back(std::move(elem), &owner);
-	val.update_layout(*this, scene.get_cursor_pos());
+	val.element->layout_state.mark_self_dirty();
+	val.update_layout(scene.get_cursor_pos());
 	scene.request_cursor_update();
 
 
@@ -101,8 +104,7 @@ void tooltip_manager::update(
 
 	for (auto&& active : actives_){
 		active.element->update(delta_in_time);
-		active.element->try_layout();
-		active.update_layout(*this, cursor_pos);
+		active.update_position(cursor_pos);
 	}
 
 	if(!is_mouse_pressed){
@@ -185,6 +187,23 @@ void tooltip_manager::updateDropped(float delta_in_time){
 }
 
 
+
+bool tooltip_manager::has_dirty_layout() const noexcept{
+	for(const auto& active : actives_){
+		if(active.element->layout_state.is_dirty()){
+			return true;
+		}
+	}
+	return false;
+}
+
+void tooltip_manager::layout_dirty(const math::vec2 cursor_pos){
+	for(auto& active : actives_){
+		if(active.element->layout_state.is_dirty()){
+			active.update_layout(cursor_pos);
+		}
+	}
+}
 
 void spawner::tooltip_drop(){
 	//TODO

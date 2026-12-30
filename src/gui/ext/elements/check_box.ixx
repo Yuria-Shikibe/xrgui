@@ -33,6 +33,25 @@ public:
 		: dispersed_value_selector<elem, MaxSize>(scene, parent){
 	}
 
+protected:
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
+		const auto idx = this->get_current_value();
+		math::vec2 base{24.f, 24.f};
+		if(const auto pref = icons[idx].get_preferred_extent()){
+			const auto v = pref.value_or();
+			if(v.x > 0.f && v.y > 0.f) base = v;
+		}
+		const math::vec2 scaled = base * this->get_scaling();
+		const math::vec2 pot = extent.potential_extent();
+		if(extent.x.bounded() || extent.y.bounded()){
+			const math::vec2 box{extent.x.bounded() ? pot.x : scaled.x, extent.y.bounded() ? pot.y : scaled.y};
+			return extent.clamp(align::embed_to(align::scale::fit_smaller, scaled, box));
+		}
+		return extent.clamp(scaled);
+	}
+
+public:
+
 
 	void record_draw_layer(draw_recorder& call_stack_builder) const override{
 		elem::record_draw_layer(call_stack_builder);

@@ -244,8 +244,8 @@ private:
 	bool scene_refs_attached_{true};
 	std::stop_source lifetime_stop_source_{};
 
-	clamped_fsize size_{};
-	std::optional<math::vec2> preferred_size_{};
+	math::vec2 extent_{};
+	layout::constraints size_limits_{};
 	math::vec2 relative_pos_{};
 	math::vec2 absolute_pos_{};
 
@@ -311,19 +311,6 @@ private:
 		}
 	}
 
-public:
-	/**
-	 * @brief The maximum extent this element may freely occupy during layout-driven resize.
-	 *
-	 * A finite axis is the parent-granted allowance: resizing within that value should
-	 * not require the parent to acquire a larger size on that axis. An infinite/pending
-	 * axis means the parent allows this element to determine that axis from its content
-	 * and propagate the resulting size requirement upward.
-	 *
-	 * This is layout context, not the element's current extent.
-	 */
-	layout::constraints restriction_extent{layout::pending_size, layout::pending_size};
-
 protected:
 	cursor_states cursor_states_{};
 
@@ -347,7 +334,7 @@ public:
 	[[nodiscard]] bool is_collapsed() const noexcept { return collapsed_; }
 	void set_collapsed(bool value){
 		if(!util::try_modify(collapsed_, value)) return;
-		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		invalidate_layout(layout_invalidation::self_and_ancestors);
 		get_scene().notify_display_state_changed(get_channel());
 	}
 	void set_visibility(visibility value){
@@ -760,36 +747,52 @@ public:
 protected:
 
 	/**
-	 * @brief pre get the size of this elem if none/one side of extent is known
+	 * @brief Measure preferred CONTENT extent within the given available interval.
 	 *
-	 * *recommended* to be const
+	 * Implementations MUST NOT corrupt active draw/render caches for the current
+	 * allocated extent, and MUST return content size (excluding border_extent()).
 	 *
-	 * @param extent Available interval on each content axis.
-	 * @return expected CONTENT size, or nullopt
+	 * @param extent Available interval on each content axis (in scaled scene units).
+	 * @return Expected CONTENT size, or std::nullopt if this element has no intrinsic size.
 	 */
 	virtual std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent){
 		return std::nullopt;
 	}
 
 public:
-	FORCE_INLINE inline std::optional<math::vec2> pre_acquire_size_no_border_clip(const layout::constraints extent){
-		return pre_acquire_size_impl(extent).transform([&, this](const math::vec2 v){
-			return extent.clamp(size_.clamp(v + border_extent()));
+	FORCE_INLINE inline std::optional<math::vec2> pre_acquire_size(const layout::constraints extent){
+		if(is_collapsed()) return math::vec2{};
+		const auto self_limits = size_limits_scaled();
+		const auto allowed = extent.enforce(self_limits);
+		const auto border_ext = border_extent();
+		return pre_acquire_size_impl(clip_border_from(allowed, border_ext)).transform([&, this](const math::vec2 v){
+			assert(!v.is_NaN());
+			auto desired = allowed.clamp(v + border_ext);
+			if(shared_size_) shared_size_->include(*this, extent, desired);
+			return allowed.clamp(desired);
 		});
 	}
 
-	FORCE_INLINE inline std::optional<math::vec2> pre_acquire_size(const layout::constraints extent){
+	/**
+	 * @brief Measure outer extent, falling back to the enforced minimum extent if
+	 * the element reports no intrinsic size.
+	 */
+	[[nodiscard]] FORCE_INLINE inline math::vec2 measure_or_min(const layout::constraints extent){
 		if(is_collapsed()) return math::vec2{};
-		auto allowed = extent;
-		const auto limit = size_.get_maximum_size();
-		if(!allowed.x.tight()) allowed.x.max = std::max(allowed.x.min, std::min(allowed.x.max, limit.x));
-		if(!allowed.y.tight()) allowed.y.max = std::max(allowed.y.min, std::min(allowed.y.max, limit.y));
-		return pre_acquire_size_impl(clip_border_from(allowed, border_extent())).transform([&, this](const math::vec2 v){
-			assert(!v.is_NaN());
-			auto desired = size_.clamp(v + border_extent());
-			if(shared_size_) shared_size_->include(*this,extent,desired);
-			return extent.clamp(desired);
-		});
+		const auto self_limits = size_limits_scaled();
+		const auto allowed = extent.enforce(self_limits);
+		return pre_acquire_size(extent).value_or(allowed.min_extent());
+	}
+
+	/**
+	 * @brief Resize this element to its measured size (useful for free-floating
+	 * elements inside a loose_group).
+	 */
+	inline bool size_to_content(const layout::constraints limits = {}){
+		if(const auto sz = pre_acquire_size(limits)){
+			return resize(*sz);
+		}
+		return false;
 	}
 
 	[[nodiscard]] virtual layout::direction get_direction() const noexcept{
@@ -826,22 +829,52 @@ public:
 		return set_direction_impl(layout::direction_setting{layout::layout_specifier::fixed(specifier)});
 	}
 
-	//TODO responsibility chain to notify one?
+private:
+	void schedule_layout_root_() noexcept;
+	void propagate_layout_dirty_upward_() noexcept;
+	void mark_subtree_self_dirty_() noexcept;
 
+public:
 	/**
-	 * @brief Mark this element, ancestors, and/or children dirty for layout.
+	 * @brief Mark layout dirty and propagate according to `mode`.
 	 *
-	 * `propagation` selects local, upper, lower, or forced upper propagation. A
-	 * parent with `layout_state.intercept_lower_to_isolated` redirects child
-	 * changes into the scene's isolated layout queue instead of propagating
-	 * farther upward.
+	 * Upward propagation stops at the first ancestor marked as a relayout
+	 * boundary (which is scheduled as a dirty layout root) or at a tree root.
 	 */
-	void notify_layout_changed(propagate_mask propagation);
+	void invalidate_layout(layout_invalidation mode = layout_invalidation::self_and_ancestors) noexcept;
 
 	/**
-	 * @brief Mark this element for scene-level isolated layout update.
+	 * @brief Mark this element dirty and schedule it for layout without notifying ancestors.
 	 */
-	void notify_isolated_layout_changed();
+	FORCE_INLINE inline void invalidate_layout_self() noexcept{
+		invalidate_layout(layout_invalidation::self);
+	}
+
+	/**
+	 * @brief Notify ancestors that this element's required layout changed without re-dirtying self.
+	 */
+	FORCE_INLINE inline void invalidate_layout_ancestors() noexcept{
+		invalidate_layout(layout_invalidation::ancestors);
+	}
+
+	/**
+	 * @brief Invalidate layout for container content/arrangement changes.
+	 *
+	 * Routes to `self` when this element is a relayout boundary, and to
+	 * `self_and_ancestors` otherwise.
+	 */
+	FORCE_INLINE inline void invalidate_layout_content() noexcept{
+		invalidate_layout(layout_state.is_relayout_boundary()
+			? layout_invalidation::self
+			: layout_invalidation::self_and_ancestors);
+	}
+
+	FORCE_INLINE inline void set_relayout_boundary(const bool enable) noexcept{
+		layout_state.set_relayout_boundary(enable);
+		if(enable && layout_state.is_dirty()){
+			schedule_layout_root_();
+		}
+	}
 
 protected:
 	/**
@@ -889,25 +922,38 @@ public:
 	}
 
 protected:
-	virtual bool resize_impl(const math::vec2 size){
-		if(size_.set_size(size)){
-			notify_layout_changed(propagate_mask::all);
+	/**
+	 * @brief Subclass hook invoked whenever `size_` actually changes.
+	 */
+	virtual void on_resized(){
+	}
+
+public:
+	FORCE_INLINE inline bool resize(
+		const math::vec2 size,
+		const layout_invalidation mode = layout_invalidation::self_and_ancestors){
+		assert(!size.is_NaN());
+		const auto clamped = size_limits_scaled().clamp(size);
+		if(util::try_modify(extent_, clamped)){
+			on_resized();
+			invalidate_layout(mode);
 			return true;
 		}
 		return false;
 	}
 
-public:
-	FORCE_INLINE inline bool resize(const math::vec2 size, propagate_mask temp_mask){
-		const auto last = layout_state.inherent_broadcast_mask;
-		layout_state.inherent_broadcast_mask &= temp_mask;
-		const auto rst = resize_impl(size);
-		layout_state.inherent_broadcast_mask = last;
-		return rst;
-	}
-
-	FORCE_INLINE inline bool resize(const math::vec2 size){
-		return resize_impl(size);
+	/**
+	 * @brief Assign extent during a parent's layout pass without notifying ancestors or enqueuing self.
+	 */
+	FORCE_INLINE inline bool resize_for_layout(const math::vec2 size){
+		assert(!size.is_NaN());
+		const auto clamped = size_limits_scaled().clamp(size);
+		if(util::try_modify(extent_, clamped)){
+			on_resized();
+			layout_state.mark_self_dirty();
+			return true;
+		}
+		return false;
 	}
 
 	virtual void layout_elem(){
@@ -915,7 +961,7 @@ public:
 	}
 
 	FORCE_INLINE inline bool try_layout(){
-		if(layout_state.any_lower_changed()){
+		if(layout_state.is_dirty()){
 			layout_elem();
 			return true;
 		}
@@ -951,21 +997,37 @@ public:
 		return !exposed_children().empty();
 	}
 
-	virtual bool set_scaling(math::vec2 scl) noexcept {
+private:
+	bool apply_context_scaling_(const math::vec2 scl) noexcept{
 		assert(!scl.is_NaN());
-		if(!util::try_modify(context_scaling_, scl))return false;
-		notify_isolated_layout_changed();
+		if(!util::try_modify(context_scaling_, scl)) return false;
+		if(util::try_modify(extent_, size_limits_scaled().clamp(extent_))){
+			on_resized();
+		}
+		layout_state.mark_self_dirty();
 
 		if(propagate_scaling_){
+			const auto child_scl = get_scaling();
 			for(auto&& collect_child : collect_children()){
-				collect_child.for_each([](elem& e){
-					e.set_scaling(e.is_root_element() ? vec2{1, 1} : e.parent()->get_scaling());
+				collect_child.for_each([child_scl](elem& e){
+					e.apply_context_scaling_(child_scl);
 				});
 			}
 
-			layout_state.notify_children_changed();
+			layout_state.mark_subtree_dirty();
 		}
 		return true;
+	}
+
+public:
+	bool set_scaling(const math::vec2 scl) noexcept{
+		if(!apply_context_scaling_(scl)) return false;
+		invalidate_layout(layout_invalidation::self_and_ancestors);
+		return true;
+	}
+
+	bool set_scaling_for_layout(const math::vec2 scl) noexcept{
+		return apply_context_scaling_(scl);
 	}
 
 
@@ -1147,6 +1209,9 @@ public:
 	FORCE_INLINE inline elem* set_parent(elem* const parent) noexcept{
 		auto rst = std::exchange(parent_, parent);
 		update_altitude_(parent_ ? parent_->layer_altitude_ + 1 : 0);
+		if(parent_ != nullptr && layout_state.is_dirty()){
+			propagate_layout_dirty_upward_();
+		}
 		return rst;
 	}
 
@@ -1221,44 +1286,90 @@ public:
 	}
 
 	[[nodiscard]] FORCE_INLINE inline vec2 content_extent() const noexcept{
-		const auto [w, h] = size_.get_size();
+		const auto [w, h] = extent_;
 		const auto [bw, bh] = border_extent();
 		return {std::fdim(w, bw), std::fdim(h, bh)};
 	}
 
 	[[nodiscard]] FORCE_INLINE inline float content_width() const noexcept{
-		const auto w = size_.get_width();
-		const auto bw = border_.width() + style_border_cache_.width();
-		return std::fdim(w, bw);
+		return std::fdim(extent_.x, border_extent().x);
 	}
 
 	[[nodiscard]] FORCE_INLINE inline float content_height() const noexcept{
-		const auto v = size_.get_height();
-		const auto bv = border_.height() + style_border_cache_.height();
-		return std::fdim(v, bv);
+		return std::fdim(extent_.y, border_extent().y);
 	}
 
 	[[nodiscard]] FORCE_INLINE inline vec2 extent() const noexcept{
-		return size_.get_size();
+		return extent_;
 	}
 
-	[[nodiscard]] FORCE_INLINE inline const clamped_fsize& extent_raw() const noexcept{
-		return size_;
+	[[nodiscard]] FORCE_INLINE inline layout::constraints size_limits() const noexcept{
+		return size_limits_;
+	}
+
+	[[nodiscard]] FORCE_INLINE inline layout::constraints size_limits_scaled() const noexcept{
+		const auto scl = get_scaling();
+		return {size_limits_.x.scaled(scl.x), size_limits_.y.scaled(scl.y)};
+	}
+
+	[[nodiscard]] FORCE_INLINE inline math::vec2 min_extent() const noexcept{
+		return size_limits_.min_extent();
+	}
+
+	[[nodiscard]] FORCE_INLINE inline math::vec2 max_extent() const noexcept{
+		return size_limits_.max_extent();
+	}
+
+	[[nodiscard]] FORCE_INLINE inline math::vec2 min_extent_scaled() const noexcept{
+		return layout::scale_bound(size_limits_.min_extent(), get_scaling());
+	}
+
+	[[nodiscard]] FORCE_INLINE inline math::vec2 max_extent_scaled() const noexcept{
+		return layout::scale_bound(size_limits_.max_extent(), get_scaling());
 	}
 
 	FORCE_INLINE inline bool set_max_extent(math::vec2 ext) noexcept{
-		if(size_.set_maximum_size(ext)){
-			this->resize(extent());
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		ext.max({});
+		layout::constraints next = size_limits_;
+		next.x.max = ext.x;
+		next.x.min = std::min(next.x.min, next.x.max);
+		next.y.max = ext.y;
+		next.y.min = std::min(next.y.min, next.y.max);
+		if(util::try_modify(size_limits_, next)){
+			if(util::try_modify(extent_, size_limits_scaled().clamp(extent_))){
+				on_resized();
+			}
+			invalidate_layout(layout_invalidation::self_and_ancestors);
 			return true;
 		}
 		return false;
 	}
 
 	FORCE_INLINE inline bool set_min_extent(math::vec2 ext) noexcept{
-		if(size_.set_minimum_size(ext)){
-			this->resize(extent());
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		ext.max({});
+		layout::constraints next = size_limits_;
+		next.x.min = ext.x;
+		next.x.max = std::max(next.x.min, next.x.max);
+		next.y.min = ext.y;
+		next.y.max = std::max(next.y.min, next.y.max);
+		if(util::try_modify(size_limits_, next)){
+			if(util::try_modify(extent_, size_limits_scaled().clamp(extent_))){
+				on_resized();
+			}
+			invalidate_layout(layout_invalidation::self_and_ancestors);
+			return true;
+		}
+		return false;
+	}
+
+	FORCE_INLINE inline bool set_fixed_extent(math::vec2 ext) noexcept{
+		ext.max({});
+		const layout::constraints next{layout::exact(ext.x), layout::exact(ext.y)};
+		if(util::try_modify(size_limits_, next)){
+			if(util::try_modify(extent_, size_limits_scaled().clamp(extent_))){
+				on_resized();
+			}
+			invalidate_layout(layout_invalidation::self_and_ancestors);
 			return true;
 		}
 		return false;
@@ -1285,16 +1396,11 @@ public:
 	}
 
 	[[nodiscard]] FORCE_INLINE inline vec2 border_extent() const noexcept{
-		return border_.extent() + style_border_cache_.extent();
-	}
-
-	void restrict_child(elem& child) const{
-		child.restriction_extent = clip_border_from(restriction_extent, border_extent());
-		child.resize(content_extent());
+		return (border_.extent() + style_border_cache_.extent()) * get_scaling();
 	}
 
 	[[nodiscard]] FORCE_INLINE inline math::vec2 content_src_offset() const noexcept{
-		return border_.top_lft() + style_border_cache_.top_lft();
+		return (border_.top_lft() + style_border_cache_.top_lft()) * get_scaling();
 	}
 
 	[[nodiscard]] FORCE_INLINE inline rect clip_to_content_bound(rect region) const noexcept{
@@ -1319,7 +1425,7 @@ public:
 
 	void set_self_border(align::spacing border) {
 		if(util::try_modify(border_, border)){
-			notify_layout_changed(propagate_mask::all_force);
+			invalidate_layout(layout_invalidation::self_and_ancestors);
 		}
 	}
 
@@ -1393,30 +1499,6 @@ public:
 		}
 	}
 
-	FORCE_INLINE inline bool set_prefer_extent(math::vec2 extent) noexcept{
-		if(!assign_prefer_extent(extent)) return false;
-		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
-		return true;
-	}
-
-	bool assign_prefer_extent(math::vec2 extent) noexcept {
-		return util::try_modify(preferred_size_, size_.clamp(extent));
-	}
-
-	FORCE_INLINE inline bool set_prefer_extent_to_current() noexcept{
-		return set_prefer_extent(extent());
-	}
-
-	[[nodiscard]] FORCE_INLINE inline std::optional<vec2> get_prefer_extent() const noexcept{
-		return preferred_size_;
-	}
-
-	[[nodiscard]] FORCE_INLINE inline std::optional<vec2> get_prefer_content_extent() const noexcept{
-		return preferred_size_.transform([this](math::vec2 extent){
-			return extent.fdim(border_extent());
-		});
-	}
-
 	[[nodiscard]] FORCE_INLINE inline altitude_t get_altitude() const noexcept{
 		return layer_altitude_;
 	}
@@ -1486,7 +1568,7 @@ inline void layout::size_group::add(elem& e){
 	if(e.shared_size_) e.shared_size_->remove(e);
 	members_.push_back({&e});
 	e.shared_size_ = this;
-	e.notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+	e.invalidate_layout(layout_invalidation::self_and_ancestors);
 }
 inline void layout::size_group::remove(elem& e){
 	if(e.shared_size_ != this) return;
@@ -1496,16 +1578,20 @@ inline void layout::size_group::remove(elem& e){
 }
 inline void layout::size_group::update(){
 	float maximum{};
+	float scale{1.f};
 	for(auto& m : members_){
 		bool active = true;
 		for(const auto* p = m.element; p; p = p->parent()){
 			if(p->is_collapsed()){ active=false; break; }
 		}
-		if(active) maximum = std::max(maximum,m.natural);
+		if(active){
+			maximum = std::max(maximum, m.natural);
+			scale = axis_ == direction::horizontal ? m.element->get_scaling().x : m.element->get_scaling().y;
+		}
 	}
-	if(util::try_modify(shared_, limits_.clamp(maximum))){
+	if(util::try_modify(shared_, limits_.scaled(scale).clamp(maximum))){
 		for(auto& m : members_)
-			m.element->notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+			m.element->invalidate_layout(layout_invalidation::self_and_ancestors);
 	}
 }
 inline void layout::size_group::include(elem& e, constraints limits, math::vec2& size){
@@ -1528,15 +1614,6 @@ FORCE_INLINE constexpr bool is_draw_param_valid(const elem& s, const draw_call_p
 export
 FORCE_INLINE constexpr float get_final_draw_opacity(const elem& s, const draw_call_param& p) noexcept{
 	return p.opacity_scl * s.get_local_draw_opacity();
-}
-
-export
-[[nodiscard]] math::vec2 select_prefer_extent(bool is_prefer, math::vec2 current, std::optional<math::vec2> preferred){
-	if(is_prefer){
-		if(const auto pref = preferred)current.max(*pref);
-	}
-
-	return current;
 }
 
 export
@@ -1572,57 +1649,6 @@ std::vector<elem*, std::remove_cvref_t<Alloc>> dfs_find_deepest_element(elem* ro
 	return rst;
 }
 
-
-export
-layout::constraints get_child_fill_restriction(
-	const math::vec2 boundSize,
-	const math::bool2 fill_axes = {true, true},
-	const math::bool2 expansion_mask = {false, false}){
-	// For filled axes, the child is bounded by the parent content size. For non-filled
-	// axes, expansion_mask selects whether the child may resolve that axis freely and
-	// propagate the requirement upward (pending) or remains bounded by boundSize.
-	const auto [fx, fy] = fill_axes;
-	layout::constraints restriction_extent;
-
-
-	if(fx) restriction_extent.set_width(boundSize.x);
-	else{
-		if(expansion_mask.x){
-			restriction_extent.set_width_pending();
-		} else{
-			restriction_extent.set_width(boundSize.x);
-		}
-	}
-
-	if(fy) restriction_extent.set_height(boundSize.y);
-	else{
-		if(expansion_mask.y){
-			restriction_extent.set_height_pending();
-		} else{
-			restriction_extent.set_height(boundSize.y);
-		}
-	}
-
-	return restriction_extent;
-}
-
-export
-bool apply_child_fill_axes(
-	elem& item,
-	const math::vec2 boundSize,
-	const math::bool2 fill_axes = {true, true},
-	const math::bool2 expansion_mask = {false, false},
-	const propagate_mask direction_mask = propagate_mask::lower){
-	const auto [fx, fy] = fill_axes;
-
-	item.restriction_extent = get_child_fill_restriction(boundSize, {fx, fy}, expansion_mask);
-
-	const auto [ox, oy] = item.extent();
-	return item.resize({
-		                   fx ? boundSize.x : ox,
-		                   fy ? boundSize.y : oy
-	                   }, direction_mask);
-}
 
 export
 unsigned inline get_nest_depth(const elem* where) noexcept{

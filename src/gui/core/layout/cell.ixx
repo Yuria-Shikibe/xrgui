@@ -24,13 +24,8 @@ namespace mo_yanxi::gui::layout{
 	 */
 	struct basic_cell{
 		/**
-		 * @brief Parent-content-relative rectangle assigned to the child.
-		 */
-		rect allocated_region{};
-
-		/**
-		 * @brief Alignment inside `allocated_region` when the child is smaller
-		 * than the cell's margin-clipped extent.
+		 * @brief Alignment inside the cell's allocated region when the child is
+		 * smaller than the margin-clipped extent (e.g. clamped by max_extent).
 		 */
 		align::pos content_align{align::pos::center};
 
@@ -40,34 +35,32 @@ namespace mo_yanxi::gui::layout{
 		vec2 scaling{1.f, 1.f};
 
 		/**
-		 * @brief Space removed from `allocated_region` before the child is placed.
+		 * @brief Logical inset removed from the allocated region before the child is placed.
 		 */
 		align::spacing margin{};
 
-		vec2 get_relative_src(const elem& child) const noexcept{
+		vec2 get_relative_src(const elem& child, const rect allocated_region) const noexcept{
 			const auto scale = child.parent()->get_scaling();
 			const auto inner = allocated_region.extent().fdim(margin.extent()*scale);
 			return allocated_region.get_src() + margin.top_lft()*scale +
 				align::get_offset_of(content_align, child.extent(), rect{tags::unchecked, inner});
 		}
 
-		void apply_to(const elem& group, elem& child) const{
-			child.set_scaling(group.get_scaling() * scaling);
+		void apply_to(const elem& group, elem& child, const rect allocated_region) const{
+			child.set_scaling_for_layout(group.get_scaling() * scaling);
 			const auto extent = allocated_region.extent().fdim(margin.extent()*group.get_scaling());
-			child.restriction_extent = extent;
-			child.resize(extent, propagate_mask::lower);
-			child.assign_prefer_extent(extent);
+			child.resize_for_layout(extent);
 			child.try_layout();
 		}
 
-		bool update_relative_src(elem& elem, math::vec2 parent_content_src) const{
-			const auto r1 = elem.set_rel_pos(get_relative_src(elem));
+		bool update_relative_src(elem& elem, const rect allocated_region, math::vec2 parent_content_src) const{
+			const auto r1 = elem.set_rel_pos(get_relative_src(elem, allocated_region));
 			const auto r2 = elem.update_abs_src(parent_content_src);
 			return r1 || r2;
 		}
 
-		bool update_relative_src(elem& elem, math::vec2 parent_content_src, float lerp_alpha) const{
-			const auto r1 = elem.set_rel_pos(get_relative_src(elem), lerp_alpha);
+		bool update_relative_src(elem& elem, const rect allocated_region, math::vec2 parent_content_src, float lerp_alpha) const{
+			const auto r1 = elem.set_rel_pos(get_relative_src(elem, allocated_region), lerp_alpha);
 			const auto r2 = elem.update_abs_src(parent_content_src);
 			return r1 || r2;
 		}
@@ -134,9 +127,11 @@ namespace mo_yanxi::gui::layout{
 	};
 	export struct track_span { std::size_t first{}, count{1}; };
 	export struct track_child {
-		elem* element;
-		basic_cell* cell;
-		track_span x, y;
+		elem* element{};
+		basic_cell* cell{};
+		rect* allocated_region{};
+		track_span x{};
+		track_span y{};
 		box_cell* inferred{};
 	};
 	export struct track_layout {
@@ -148,6 +143,7 @@ namespace mo_yanxi::gui::layout{
 		struct interval { float start{}, end{}; };
 		struct axis_result {
 			std::vector<interval> intervals;
+			std::vector<float> naturals;
 			float used{};
 			interval region(track_span s) const {
 				return {intervals[s.first].start,intervals[s.first+s.count-1].end};
@@ -158,20 +154,30 @@ namespace mo_yanxi::gui::layout{
 			}
 		};
 
-		axis_result solve(bool horizontal, math::vec2 available, math::vec2 scale, const axis_result* previous){
+		axis_result solve(bool horizontal, constraints limits, math::vec2 scale, const axis_result* previous){
 			auto& tracks = horizontal ? columns : rows;
 			const auto axis = horizontal ? &math::vec2::x : &math::vec2::y;
 			const auto other = horizontal ? &math::vec2::y : &math::vec2::x;
+			const auto axis_c = horizontal ? limits.x : limits.y;
+			const float available = axis_c.max;
 			const float spacing = gap.*axis * scale.*axis;
 			float reserved = tracks.empty() ? 0 : spacing*static_cast<float>(tracks.size()-1);
 			std::vector<allocation_item> slots(tracks.size());
+			std::vector<float> inferred_max(tracks.size(), 0.f);
+			std::vector<bool> has_inferred_item(tracks.size(), false);
 			for(std::size_t i=0; i<tracks.size(); ++i){
 				const auto& t = tracks[i];
 				reserved += t.pad.length()*scale.*axis;
-				slots[i] = {t.size.resolve(scale.*axis,0,available.*axis,layout::pending_size),
-				            t.limits,t.size.growth,t.size.contraction};
+				const auto t_lim = t.limits.scaled(scale.*axis);
+				const auto s_lim = t.size.scaled_limits(scale.*axis);
+				const float lo = std::max(t_lim.min, s_lim.min);
+				const float hi = std::max(lo, std::min(t_lim.max, s_lim.max));
+				slots[i] = {t.size.resolve_basis(scale.*axis, 0, available, layout::pending_size),
+				            {lo, hi}, t.size.growth, t.size.contraction};
 			}
-			for(bool spans : {false,true}) for(auto& child : children){
+			std::vector<float> child_naturals(children.size(), 0.f);
+			for(bool spans : {false,true}) for(std::size_t idx = 0; idx < children.size(); ++idx){
+				auto& child = children[idx];
 				auto span = horizontal ? child.x : child.y;
 				if((span.count>1) != spans) continue;
 				auto reverse = horizontal ? child.y : child.x;
@@ -183,9 +189,18 @@ namespace mo_yanxi::gui::layout{
 				auto participating = std::span<track>(tracks).subspan(span.first,span.count);
 				const auto is_content = [](const track& t){return t.size.pending();};
 				const auto count = std::ranges::count_if(participating,is_content);
+				const auto child_min_scaled = e.min_extent_scaled().*axis;
+				const auto child_max_scaled = e.max_extent_scaled().*axis;
+				const auto spec_lim = spec.scaled_limits(scale.*axis);
+				const float eff_min = std::max(child_min_scaled, spec_lim.min);
+				const float eff_max = std::max(eff_min, std::min(child_max_scaled, spec_lim.max));
+				const float minimum = eff_min + margin.*axis;
+				const float maximum = std::isfinite(eff_max) ? eff_max + margin.*axis : pending_size;
+
 				if(!infer && !count && spec.source != size_source::aspect && span.count == 1){
-					if(spec.growth) range[0].bounds.min = std::max(range[0].bounds.min,
-						std::min(range[0].bounds.max,e.extent_raw().get_minimum_size().*axis + margin.*axis));
+					if(spec.growth){
+						range[0].bounds.min = std::max(range[0].bounds.min, std::min(range[0].bounds.max, minimum));
+					}
 					continue;
 				}
 				float cross = previous ? std::fdim(previous->length(reverse),margin.*other) : pending_size;
@@ -197,20 +212,28 @@ namespace mo_yanxi::gui::layout{
 				}
 				float natural{};
 				if(count || spec.pending() || (spec.source == size_source::aspect && !std::isfinite(cross)) ||
-					(spec.source == size_source::relative && !std::isfinite(available.*axis))){
+					(spec.source == size_source::relative && !std::isfinite(available))){
 					constraints c;
 					if(horizontal) c.set_height(cross);
 					else c.set_width(cross);
-					natural = e.pre_acquire_size(c).value_or(e.extent_raw().get_minimum_size()).*axis;
+					natural = e.pre_acquire_size(c).value_or(e.min_extent_scaled()).*axis;
 				}
-				const float required = (!infer && count ? natural :
-					spec.resolve(scale.*axis,natural,available.*axis,cross)) + margin.*axis;
-				const float minimum = e.extent_raw().get_minimum_size().*axis + margin.*axis;
+				child_naturals[idx] = natural;
+				const float basis_inner = !infer && count
+					? natural
+					: spec.resolve_basis(scale.*axis, natural, available, cross);
+				const float required = spec_lim.clamp(basis_inner) + margin.*axis;
 				if(!spans){
 					auto& slot = range[0];
 					if(infer){
 						slot.grow = std::max(slot.grow,spec.growth);
 						slot.shrink = std::max(slot.shrink,spec.contraction);
+						if(!has_inferred_item[span.first]){
+							has_inferred_item[span.first] = true;
+							inferred_max[span.first] = maximum;
+						} else {
+							inferred_max[span.first] = std::max(inferred_max[span.first], maximum);
+						}
 					}
 					slot.bounds.min = std::max(slot.bounds.min,std::min(minimum,slot.bounds.max));
 					slot.basis = std::max(slot.basis,required);
@@ -238,9 +261,21 @@ namespace mo_yanxi::gui::layout{
 					}
 				}
 			}
-			const auto result = allocate(slots,std::fdim(available.*axis,reserved));
+			if(infer){
+				for(std::size_t i=0; i<slots.size(); ++i){
+					if(has_inferred_item[i] && std::isfinite(inferred_max[i])){
+						slots[i].bounds.max = std::max(slots[i].bounds.min, std::min(slots[i].bounds.max, inferred_max[i]));
+					}
+				}
+			}
+			float natural_sum = reserved;
+			for(const auto& a : slots) natural_sum += a.natural();
+			const float target_outer = axis_c.clamp(natural_sum);
+			const float target_inner = std::isfinite(target_outer) ? std::fdim(target_outer, reserved) : pending_size;
+			const auto result = allocate(slots, target_inner);
 			axis_result out;
 			out.used = reserved+result.used;
+			out.naturals = std::move(child_naturals);
 			out.intervals.reserve(tracks.size());
 			float cursor{};
 			for(std::size_t i=0;i<slots.size();++i){
@@ -251,40 +286,51 @@ namespace mo_yanxi::gui::layout{
 			return out;
 		}
 
-		math::vec2 run(elem& parent, math::vec2 available, bool arrange, bool smooth,
+		math::vec2 run(elem& parent, constraints limits, bool arrange, bool smooth,
 			align::pos alignment = align::pos::top_left, bool horizontal = true){
 			const auto scale = parent.get_scaling();
-			auto first = solve(horizontal,available,scale,nullptr);
-			auto second = solve(!horizontal,available,scale,&first);
+			auto first = solve(horizontal, limits, scale, nullptr);
+			auto second = solve(!horizontal, limits, scale, &first);
 			const auto& xs = horizontal ? first : second;
 			const auto& ys = horizontal ? second : first;
-			const math::vec2 used{xs.used,ys.used};
-			if(!arrange) return used;
-			const auto offset = align::get_offset_of(alignment,used,rect{tags::from_extent,{},available});
-			for(auto& child : children){
+			const math::vec2 used{xs.used, ys.used};
+			if(!arrange) return limits.clamp(used);
+			const auto box = limits.clamp(used);
+			const auto offset = align::get_offset_of(alignment, used, rect{tags::from_extent, {}, box});
+			for(std::size_t idx = 0; idx < children.size(); ++idx){
+				auto& child = children[idx];
 				auto& cell = *child.cell;
 				auto& e = *child.element;
 				const auto x = xs.region(child.x), y = ys.region(child.y);
 				math::vec2 pos = offset + math::vec2{x.start,y.start};
 				math::vec2 size{x.end-x.start,y.end-y.start};
-				if(auto* box = child.inferred){
+				if(auto* box_c = child.inferred){
 					const auto space = size;
 					const auto margin = cell.margin.extent()*scale;
-					auto spec = box->size;
-					auto in_slot = [](axis_size a){
-						return a.growth ? content() : a;
-					};
-					spec.width = in_slot(spec.width);
-					spec.height = in_slot(spec.height);
 					const auto inner = space.copy().fdim(margin);
-					const auto within = spec.resolve(scale,inner,available) + margin;
-					if((box->slot_align & align::pos::mask_x) != align::pos{}) size.x = std::min(size.x,within.x);
-					if((box->slot_align & align::pos::mask_y) != align::pos{}) size.y = std::min(size.y,within.y);
-					pos += align::get_offset_of(box->slot_align,size,rect{tags::from_extent,{},space});
+					const math::vec2 natural{xs.naturals[idx], ys.naturals[idx]};
+					const auto& spec = box_c->size;
+					auto resolve_in_slot = [&](const axis_size& a, float scl, float nat, float avail_in, float other_in, float elem_max){
+						float v = a.is_fill() || a.growth > 0.f
+							? a.scaled_limits(scl).clamp(avail_in)
+							: a.resolve(scl, nat, avail_in, other_in);
+						return std::min(v, elem_max);
+					};
+					const auto emax = e.max_extent_scaled();
+					float wx = resolve_in_slot(spec.width, scale.x, natural.x, inner.x, pending_size, emax.x);
+					float wy = resolve_in_slot(spec.height, scale.y, natural.y, inner.y, wx, emax.y);
+					if(spec.width.source == size_source::aspect){
+						wx = resolve_in_slot(spec.width, scale.x, natural.x, inner.x, wy, emax.x);
+					}
+					const math::vec2 within = math::vec2{wx, wy} + margin;
+					if((box_c->slot_align & align::pos::mask_x) != align::pos{}) size.x = std::min(size.x, within.x);
+					if((box_c->slot_align & align::pos::mask_y) != align::pos{}) size.y = std::min(size.y, within.y);
+					pos += align::get_offset_of(box_c->slot_align, size, rect{tags::from_extent, {}, space});
 				}
-				cell.allocated_region = {tags::from_extent,pos,size};
-				cell.apply_to(parent,e);
-				if(!smooth) cell.update_relative_src(e,parent.content_src_pos_abs());
+				const rect region{tags::from_extent, pos, size};
+				if(child.allocated_region) *child.allocated_region = region;
+				cell.apply_to(parent, e, region);
+				if(!smooth) cell.update_relative_src(e, region, parent.content_src_pos_abs());
 			}
 			return used;
 		}

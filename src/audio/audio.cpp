@@ -279,9 +279,11 @@ void audio_system::poll_events_into(std::vector<audio_event>& out){
 
 void audio_system::start(){
 	worker_ = std::jthread{[this](std::stop_token stop_token){
+		mo_yanxi::scoped_thread_domain audio_domain{mo_yanxi::thread_domains::audio};
 		run(stop_token);
 	}};
 	loader_ = std::jthread{[this](std::stop_token stop_token){
+		mo_yanxi::scoped_thread_domain audio_domain{mo_yanxi::thread_domains::audio};
 		run_loader(stop_token);
 	}};
 }

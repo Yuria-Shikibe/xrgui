@@ -446,10 +446,17 @@ public:
 
 	inline void notify_viewport_changed(){
 		const auto& vp = top_viewport();
-		push(ubo_layer_info{vp.get_element_to_root_screen(), vp.top_scissor()});
+		const auto top_sc = vp.top_scissor();
+		push(ubo_layer_info{vp.get_element_to_root_screen(), top_sc});
+		const auto p0_raw = top_sc.rect.vert_00();
+		const auto p1_raw = top_sc.rect.vert_11();
+		const float x0 = math::max(0.f, static_cast<float>(math::floor(p0_raw.x)));
+		const float y0 = math::max(0.f, static_cast<float>(math::floor(p0_raw.y)));
+		const float x1 = math::max(x0, static_cast<float>(math::ceil(p1_raw.x)));
+		const float y1 = math::max(y0, static_cast<float>(math::ceil(p1_raw.y)));
 		update_state(fx::scissor{
-			.pos = vp.top_scissor().rect.vert_00().round<std::int32_t>(),
-			.size = vp.top_scissor().rect.extent().round<std::uint32_t>()
+			.pos = {static_cast<std::int32_t>(x0), static_cast<std::int32_t>(y0)},
+			.size = {static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0)}
 		});
 	}
 
@@ -463,7 +470,7 @@ public:
 		const auto scissor_intersection = scissor_raw.intersection_with(last.top_scissor()).intersection_with(
 			{viewport});
 
-		viewports_.push_back(layer_viewport{viewport, {scissor_raw}, nullptr, last.get_element_to_root_screen() * trs});
+		viewports_.push_back(layer_viewport{viewport, {scissor_intersection}, nullptr, last.get_element_to_root_screen() * trs});
 	}
 
 	[[nodiscard]] inline color_stack& get_color_stack() noexcept{

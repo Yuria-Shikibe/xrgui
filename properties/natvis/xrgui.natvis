@@ -76,15 +76,10 @@
   <!-- layout_state -->
 
   <Type Name="mo_yanxi::gui::layout_state">
-    <DisplayString>{{children={children_changed_,b} parent={parent_changed_,b} local={local_changed_,b}}}</DisplayString>
+    <DisplayString>{{dirty={dirty_} boundary={relayout_boundary_,b}}}</DisplayString>
     <Expand>
-      <Item Name="children_changed">children_changed_</Item>
-      <Item Name="parent_changed">parent_changed_</Item>
-      <Item Name="local_changed">local_changed_</Item>
-      <Item Name="context_accept_mask">context_accept_mask</Item>
-      <Item Name="inherent_accept_mask">inherent_accept_mask</Item>
-      <Item Name="inherent_broadcast_mask">inherent_broadcast_mask</Item>
-      <Item Name="intercept_lower_to_isolated">intercept_lower_to_isolated</Item>
+      <Item Name="dirty">dirty_</Item>
+      <Item Name="relayout_boundary">relayout_boundary_</Item>
     </Expand>
   </Type>
 
@@ -114,17 +109,15 @@
   <Type Name="mo_yanxi::gui::elem">
     <DisplayString Condition="invisible">[#{{_debug_identity}}] hidden {{*this,nd}}</DisplayString>
     <DisplayString Condition="disabled">[#{{_debug_identity}}] disabled {{*this,nd}}</DisplayString>
-    <DisplayString>[#{{_debug_identity}}] pos({{relative_pos_.x,g},{relative_pos_.y,g}}) sz({{size_.size.x,g}}x{{size_.size.y,g}}) parent=0x{{parent_,x}}</DisplayString>
+    <DisplayString>[#{{_debug_identity}}] pos({{relative_pos_.x,g},{relative_pos_.y,g}}) sz({{extent_.x,g}}x{{extent_.y,g}}) parent=0x{{parent_,x}}</DisplayString>
     <Expand>
       <Item Name="[_debug_identity]">_debug_identity</Item>
       <Item Name="[scene*]">scene_</Item>
       <Item Name="[parent*]">parent_</Item>
       <Item Name="[rel_pos]">relative_pos_</Item>
       <Item Name="[abs_pos]">absolute_pos_</Item>
-      <Item Name="[size_clamped]">size_</Item>
-      <Item Name="[preferred_size]">preferred_size_</Item>
-      <Item Name="[fill_parent]">fill_parent_</Item>
-      <Item Name="[restriction]">restriction_extent</Item>
+      <Item Name="[extent]">extent_</Item>
+      <Item Name="[size_limits]">size_limits_</Item>
       <Item Name="[in_scaling]">inherent_scaling_</Item>
       <Item Name="[ctx_scaling]">context_scaling_</Item>
       <Item Name="[border]">border_</Item>

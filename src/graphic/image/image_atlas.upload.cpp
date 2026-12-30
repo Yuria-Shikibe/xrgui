@@ -154,7 +154,7 @@ void async_image_loader::upload(std::span<prepared_image_upload *> items) {
                         }
                     }
                     if (!merged.empty()) {
-                        const VkImageView view = first.allocation->page->texture.get_storage_mip_view(level);
+                        const VkImageView view = first.allocation->page->textures[first.plane_index].get_storage_mip_view(level);
                         msdf_pipeline_->record_to_storage_image(batch.command, view, merged);
                     }
                 }
@@ -258,18 +258,41 @@ void async_image_loader::collect(bool wait) {
             if (result != VK_SUCCESS)
                 throw vk::vk_error{result, "query atlas fence"};
         }
-        std::array<atlas_allocation *, batch_count_> states{};
-        for (std::size_t i = 0; i < batch.count; ++i)
-            states[i] = batch.items[i]->source.allocation.get();
-        std::exception_ptr error;
-        try {
-            registry_.publish_regions({states.data(), batch.count});
-        } catch (...) {
-            error = std::current_exception();
+        std::array<atlas_allocation *, batch_count_> to_publish{};
+        std::array<image_load_status, batch_count_> final_statuses{};
+        std::array<std::exception_ptr, batch_count_> final_errors{};
+        std::array<bool, batch_count_> finalized{};
+        std::size_t publish_count = 0;
+        for (std::size_t i = 0; i < batch.count; ++i) {
+            auto *item = batch.items[i];
+            if (item->source.allocation->settle_plane_upload(image_load_status::ready, {}, final_statuses[i],
+                                                             final_errors[i])) {
+                finalized[i] = true;
+                if (final_statuses[i] == image_load_status::ready && !final_errors[i])
+                    to_publish[publish_count++] = item->source.allocation.get();
+            }
+        }
+        std::exception_ptr publish_error;
+        if (publish_count > 0) {
+            try {
+                registry_.publish_regions({to_publish.data(), publish_count});
+            } catch (...) {
+                publish_error = std::current_exception();
+            }
         }
         for (std::size_t i = 0; i < batch.count; ++i) {
             auto *item = batch.items[i];
-            settle(*item, error ? image_load_status::failed : image_load_status::ready, error);
+            const auto ticket = item->source.ticket;
+            const auto reserved = item->bytes;
+            std::exception_ptr item_err = publish_error ? publish_error : final_errors[i];
+            if (finalized[i]) {
+                auto st = publish_error ? image_load_status::failed : final_statuses[i];
+                item->source.allocation->complete(st, item_err);
+            }
+            tasks_[ticket % completion_capacity_].reset();
+            if (reserved)
+                release_budget(reserved);
+            finish(ticket, std::move(item_err));
         }
         batch.count = 0;
         ++collected_batches_;
@@ -277,6 +300,7 @@ void async_image_loader::collect(bool wait) {
     }
 }
 void async_image_loader::gpu_work() noexcept {
+    scoped_thread_domain atlas_domain{thread_domains::atlas_worker};
     prepared_image_upload *deferred{};
     for (;;) {
         const auto epoch = gpu_event_.observe();

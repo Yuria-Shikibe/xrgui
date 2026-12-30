@@ -279,8 +279,18 @@ public:
     }
 
     inline void set_vertical(bool vertical) noexcept{
-        is_vertical_ = vertical;
+        if(util::try_modify(is_vertical_, vertical)){
+            invalidate_layout_content();
+        }
     }
+
+protected:
+    std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
+        const math::vec2 base = is_vertical_ ? math::vec2{24.f, 120.f} : math::vec2{120.f, 24.f};
+        return extent.clamp(base * get_scaling());
+    }
+
+public:
 
     inline void set_vertical(layout::direction policy) noexcept{
         switch(policy){
@@ -330,6 +340,13 @@ private:
 
 public:
 	using slider_base<2, slider2d>::slider_base;
+
+protected:
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
+		return extent.clamp(math::vec2{120.f, 120.f} * get_scaling());
+	}
+
+public:
 
 	inline const style::target_known_node_ptr<slider2d>& get_drawer() const noexcept{
 		return content_style_;

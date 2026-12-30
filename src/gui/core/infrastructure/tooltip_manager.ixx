@@ -42,7 +42,9 @@ struct tooltip_instance{
 	float drop_timer{0.f};
 
 private:
-	void update_layout(const tooltip_manager& manager, math::vec2 cursor_pos);
+	void update_position(const align_config& policy, math::vec2 cursor_pos);
+	void update_position(math::vec2 cursor_pos);
+	void update_layout(math::vec2 cursor_pos);
 
 	[[nodiscard]] inline bool is_pos_set() const noexcept{
 		return !last_pos.is_NaN();
@@ -103,6 +105,10 @@ public:
 		bool fade_in = true);
 
 	void update(float delta_in_time, math::vec2 cursor_pos, bool is_mouse_pressed);
+
+	[[nodiscard]] bool has_dirty_layout() const noexcept;
+
+	void layout_dirty(math::vec2 cursor_pos);
 
 	inline bool request_drop(const spawner* owner){
 		const auto be = std::ranges::find(actives_, owner, &tooltip_instance::owner);

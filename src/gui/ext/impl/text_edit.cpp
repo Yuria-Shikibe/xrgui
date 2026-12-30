@@ -106,7 +106,7 @@ void text_edit::cancel_ime_composition_preview(){
 
 void text_edit::mark_ime_composition_layout_changed(){
 	change_mark_ |= text_edit_change_type::text;
-	notify_isolated_layout_changed();
+	invalidate_layout_self();
 	if(view_mode_ == text_edit_view_type::dyn){
 		get_scene().update_cursor_type();
 	}
@@ -219,52 +219,62 @@ void text_edit::update_caret_cache(){
 	}
 }
 
-bool text_edit::resize_impl(const math::vec2 size){
-	if(elem::resize_impl(size)){
-		layout_text(content_extent());
-		return true;
-	}
-	return false;
+void text_edit::on_resized(){
+	layout_text(content_extent());
 }
 
 
 
 
-std::optional<math::vec2> text_edit::pre_acquire_size_impl(layout::constraints extent){
-	if(get_sizing() == layout::sizing::assigned){
-		return std::nullopt;
+math::vec2 text_edit::measure_text_(math::vec2 bound){
+	const math::vec2 abs_scale = math::vec2{std::abs(scale_.x), std::abs(scale_.y)} * get_scaling();
+	math::vec2 local_bound = (is_scrollable_mode() || view_mode_ == text_edit_view_type::fit)
+		? mo_yanxi::math::vectors::constant2<float>::inf_positive_vec2
+		: bound;
+	if(view_mode_ == text_edit_view_type::fix && local_bound.area() < 32.0f) return {};
+	if(abs_scale.x > 0.0001f && abs_scale.y > 0.0001f){
+		local_bound /= abs_scale;
 	}
+	if(!is_layout_expired_() && layout_config_.max_extent == local_bound){
+		return glyph_layout_.extent * abs_scale;
+	}
+	auto cfg = layout_config_;
+	cfg.set_max_extent(local_bound);
+	typesetting::glyph_layout probe{};
+	get_scene().resources().object_pool.acquire<typesetting::layout_context>()->layout(prepare_layout_text_source(), cfg, probe);
+	return probe.extent * abs_scale;
+}
 
+std::optional<math::vec2> text_edit::pre_acquire_size_impl(layout::constraints extent){
 	if(view_mode_ == text_edit_view_type::align_x || view_mode_ == text_edit_view_type::align_y){
-
-		const auto text_size = layout_text(mo_yanxi::math::vectors::constant2<float>::inf_positive_vec2);
-		math::vec2 raw_ext = text_size.required_extent;
-
-		if(view_mode_ == text_edit_view_type::align_y && !extent.height_pending()){
-			float target_y = extent.potential_height();
+		const math::vec2 raw_ext = measure_text_(mo_yanxi::math::vectors::constant2<float>::inf_positive_vec2);
+		if(view_mode_ == text_edit_view_type::align_y && extent.y.tight()){
+			const float target_y = extent.potential_height();
 			if(raw_ext.y > 0.0001f){
-				float ratio = target_y / raw_ext.y;
-				return math::vec2{raw_ext.x * ratio, target_y};
+				const float ratio = target_y / raw_ext.y;
+				return extent.clamp(math::vec2{raw_ext.x * ratio, target_y});
 			}
-		} else if(view_mode_ == text_edit_view_type::align_x && !extent.width_pending()){
-			float target_x = extent.potential_width();
+		} else if(view_mode_ == text_edit_view_type::align_x && extent.x.tight()){
+			const float target_x = extent.potential_width();
 			if(raw_ext.x > 0.0001f){
-				float ratio = target_x / raw_ext.x;
-				return math::vec2{target_x, raw_ext.y * ratio};
+				const float ratio = target_x / raw_ext.x;
+				return extent.clamp(math::vec2{target_x, raw_ext.y * ratio});
 			}
 		}
-
-		return std::nullopt;
+		return extent.clamp(raw_ext);
 	}
 
-	if(view_mode_ != text_edit_view_type::fit){
-		const auto text_size = layout_text(extent.potential_extent());
-		extent.apply(text_size.required_extent);
+	if(view_mode_ == text_edit_view_type::fit){
+		const math::vec2 nat = measure_text_(mo_yanxi::math::vectors::constant2<float>::inf_positive_vec2);
+		const math::vec2 pot = extent.potential_extent();
+		if(extent.x.bounded() || extent.y.bounded()){
+			const math::vec2 box{extent.x.bounded() ? pot.x : nat.x, extent.y.bounded() ? pot.y : nat.y};
+			return extent.clamp(align::embed_to(align::scale::fit_smaller, nat, box));
+		}
+		return extent.clamp(nat);
 	}
 
-	const auto ext = extent.potential_extent().inf_to0();
-	return util::select_prefer_extent(get_sizing() == layout::sizing::prefer, ext,
-	                                  get_prefer_content_extent());
+	return extent.clamp(measure_text_(extent.potential_extent()));
 }
 
 text_layout_result text_edit::layout_text(math::vec2 bound){
@@ -408,13 +418,7 @@ void text_edit::record_draw_layer(draw_recorder& call_stack_builder) const{
 
 void text_edit::layout_elem(){
 	elem::layout_elem();
-	if(is_layout_expired_()){
-		auto maxSz = restriction_extent.potential_extent();
-		const auto resutlSz = layout_text(maxSz.fdim(border_extent()));
-		if(resutlSz.updated && !resutlSz.required_extent.equals(content_extent())){
-			notify_layout_changed(propagate_mask::force_upper);
-		}
-	}
+	layout_text(content_extent());
 }
 
 bool text_edit::update(float delta_in_ticks){
@@ -776,7 +780,8 @@ void text_edit::set_focus(bool keyFocused){
 void text_edit::set_text_internal(std::u32string_view str){
 	tokenized_text_.reset(str, apply_tokens_ ? typesetting::tokenize_tag::kep : typesetting::tokenize_tag::raw);
 	change_mark_ |= text_edit_change_type::text;
-	notify_isolated_layout_changed();
+	if(is_scrollable_mode()) invalidate_layout_self();
+	else invalidate_layout_content();
 }
 
 void text_edit::draw_selection_and_caret(float opacityScl) const{

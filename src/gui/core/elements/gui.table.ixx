@@ -14,11 +14,10 @@ namespace mo_yanxi::gui{
 export struct table : universal_group<layout::box_cell>{
 private:
 	math::vec2 gap_{};
-	math::vec2 compute(math::vec2 available, bool arrange);
+	math::vec2 compute(layout::constraints limits, bool arrange);
 
 	align::pos entire_align_{align::pos::center};
 	layout::directional_layout_specifier direction_{layout::directional_layout_specifier::fixed(layout::direction::horizontal)};
-	layout::sizing sizing_{layout::sizing::intrinsic};
 
 public:
 	[[nodiscard]] table(scene& scene, elem* parent)
@@ -27,7 +26,7 @@ public:
 
 	void set_entire_align(const align::pos align){
 		if(util::try_modify(entire_align_, align)){
-			notify_isolated_layout_changed();
+			invalidate_layout_self();
 		}
 	}
 
@@ -43,27 +42,17 @@ public:
 		return direction_;
 	}
 
-	void set_sizing(layout::sizing policy){
-		if(policy != sizing_){
-			sizing_ = policy;
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
-		}
-	}
-
 	void set_gap(math::vec2 value){
-		if(util::try_modify(gap_,value)) notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		if(util::try_modify(gap_,value)) invalidate_layout_content();
 	}
 	void layout_elem() override{
-		auto bounds = clip_border_from(restriction_extent,border_extent());
-		if(sizing_ != layout::sizing::assigned && !bounds.tight())
-			resize(pre_acquire_size_impl(bounds).value()+border_extent(),propagate_mask::force_upper);
-		compute(content_extent(),true);
+		compute(content_extent(), true);
 		universal_group::layout_elem();
 	}
 	table& end_line(){
 		if(!cells_.empty() && !cells_.back().cell.end_line){
 			cells_.back().cell.end_line = true;
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+			invalidate_layout_content();
 		}
 		return *this;
 	}
@@ -85,15 +74,13 @@ protected:
 				return direction_.cache_from(policy);
 			},
 			[this](const auto&){
-				notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+				invalidate_layout_content();
 			}
 		);
 	}
 
 	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints limits) override{
-		auto size = compute(limits.potential_extent(),false);
-		if(sizing_ == layout::sizing::prefer) size.max(get_prefer_content_extent().value_or(math::vec2{}));
-		return limits.clamp(size);
+		return compute(limits, false);
 	}
 };
 

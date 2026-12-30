@@ -56,7 +56,6 @@ protected:
 
 	layout::layout_specifier direction_{layout::layout_specifier::fixed(layout::direction::vertical)};
 	std::optional<layout::direction> explicit_axes_;
-	layout::sizing sizing_{layout::sizing::assigned};
 	bool bar_caps_size{true};
 	bool force_hori_scroll_enabled_{false};
 	bool force_vert_scroll_enabled_{false};
@@ -97,18 +96,18 @@ public:
 		interactivity = interactivity_flag::enabled;
 
 		extend_focus_until_mouse_drop = true;
-		layout_state.intercept_lower_to_isolated = true;
+		set_relayout_boundary(true);
 		scene_audio_auto_proxy = false;
 	}
 
 	void set_scroll_axis(layout::direction axis){
 		explicit_axes_ = axis;
-		notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+		invalidate_layout_content();
 	}
 
 	void set_overlay_bar(bool enable){
 		if(util::try_modify(overlay_scroll_bars_, enable)){
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+			invalidate_layout_content();
 		}
 	}
 
@@ -125,23 +124,13 @@ public:
 		return direction_;
 	}
 
-	[[nodiscard]] layout::sizing get_sizing() const noexcept{
-		return sizing_;
-	}
-
-	void set_sizing(layout::sizing policy){
-		if(util::try_modify(sizing_, policy)){
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
-		}
-	}
-
 	[[nodiscard]] float get_scroll_bar_stroke() const noexcept{
 		return scroll_bar_stroke_;
 	}
 
 	void set_scroll_bar_stroke(const float scroll_bar_stroke){
 		if(util::try_modify(scroll_bar_stroke_, scroll_bar_stroke)){
-			notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper);
+			invalidate_layout_content();
 		}
 	}
 
@@ -187,7 +176,7 @@ protected:
 				return direction_.clear_self().cache_from(policy);
 			},
 			[this](const auto&){
-				notify_isolated_layout_changed();
+				invalidate_layout_content();
 			}
 		);
 	}
@@ -238,19 +227,21 @@ public:
 	}
 
 	[[nodiscard]] bool is_hori_scroll_active() const noexcept{
+		constexpr float eps = 0.5f;
 		float effective_w = content_width();
-		if(!overlay_scroll_bars_ && (item_extent_cache_.y > content_height())){
-			effective_w = math::fdim(effective_w, scroll_bar_stroke_);
+		if(!overlay_scroll_bars_ && (force_vert_scroll_enabled_ || item_extent_cache_.y > content_height() + eps)){
+			effective_w = math::fdim(effective_w, scroll_bar_stroke_ * get_scaling().x);
 		}
-		return item_extent_cache_.x > effective_w;
+		return item_extent_cache_.x > effective_w + eps;
 	}
 
 	[[nodiscard]] bool is_vert_scroll_active() const noexcept{
+		constexpr float eps = 0.5f;
 		float effective_h = content_height();
-		if(!overlay_scroll_bars_ && (item_extent_cache_.x > content_width())){
-			effective_h = math::fdim(effective_h, scroll_bar_stroke_);
+		if(!overlay_scroll_bars_ && (force_hori_scroll_enabled_ || item_extent_cache_.x > content_width() + eps)){
+			effective_h = math::fdim(effective_h, scroll_bar_stroke_ * get_scaling().y);
 		}
-		return item_extent_cache_.y > effective_h;
+		return item_extent_cache_.y > effective_h + eps;
 	}
 
 	[[nodiscard]] math::vec2 scrollable_extent() const noexcept{
@@ -271,8 +262,8 @@ public:
 
 	[[nodiscard]] math::vec2 get_bar_extent() const noexcept{
 		math::vec2 rst{};
-		if(is_hori_scroll_enabled()) rst.y = scroll_bar_stroke_;
-		if(is_vert_scroll_enabled()) rst.x = scroll_bar_stroke_;
+		if(is_hori_scroll_enabled()) rst.y = scroll_bar_stroke_ * get_scaling().y;
+		if(is_vert_scroll_enabled()) rst.x = scroll_bar_stroke_ * get_scaling().x;
 		return rst;
 	}
 
@@ -474,19 +465,19 @@ public:
 						};
 				}
 
-				const bool activeHori = s.is_hori_scroll_active();
-				const bool activeVert = s.is_vert_scroll_active();
+				const bool activeHori = s.is_hori_scroll_enabled();
+				const bool activeVert = s.is_vert_scroll_enabled();
+				const math::vec2 active_scroll{
+					activeHori ? s.scroll_.temp.x : 0.f,
+					activeVert ? s.scroll_.temp.y : 0.f
+				};
 
 				s.renderer().push_scissor({viewport_clip});
-				if(activeHori || activeVert){
-					s.renderer().top_viewport().push_local_transform(math::mat3{}.idt().set_translation(-s.scroll_.temp));
-				}
+				s.renderer().top_viewport().push_local_transform(math::mat3{}.idt().set_translation(-active_scroll));
 				s.renderer().notify_viewport_changed();
 
 				auto draw_bound = viewport_clip;
-				if(activeHori || activeVert){
-					draw_bound.move(s.scroll_.temp);
-				}
+				draw_bound.move(active_scroll);
 
 				return {
 						.current_subject = &s,
@@ -506,14 +497,8 @@ public:
 
 
 		call_stack_builder.push_call_leave(
-			*this, [](const scroll_adaptor& s, const draw_call_param& p) static{
-
-				const bool activeHori = s.is_hori_scroll_active();
-				const bool activeVert = s.is_vert_scroll_active();
-
-				if(activeHori || activeVert){
-					s.renderer().top_viewport().pop_local_transform();
-				}
+			*this, [](const scroll_adaptor& s, const draw_call_param&) static{
+				s.renderer().top_viewport().pop_local_transform();
 				s.renderer().pop_scissor();
 				s.renderer().notify_viewport_changed();
 			});
@@ -531,7 +516,7 @@ public:
 				std::forward<Args>(args)...
 			};
 		update_children_abs_src();
-		notify_isolated_layout_changed();
+		invalidate_layout_content();
 		return static_cast<elem_init_func_create_t<Fn>&>(*this->item_);
 	}
 
@@ -539,7 +524,7 @@ public:
 	E& emplace(Args&&... args) requires(is_elem_ptr){
 		this->item_ = elem_ptr{get_scene(), this, std::in_place_type<E>, std::forward<Args>(args)...};
 		update_children_abs_src();
-		notify_isolated_layout_changed();
+		invalidate_layout_content();
 
 		return static_cast<E&>(*this->item_);
 	}
@@ -559,8 +544,12 @@ public:
 		elem::layout_elem();
 		update_item_layout();
 
-		if(auto new_scroll_base = saved_scroll_ratio_ * scrollable_extent(); util::try_modify(scroll_.base, new_scroll_base.clamp_xy({}, scrollable_extent()))){
+		const auto max_scroll = scrollable_extent();
+		const auto new_scroll_base = (saved_scroll_ratio_ * max_scroll).clamp_xy({}, max_scroll);
+		if(util::try_modify(scroll_.base, new_scroll_base)){
 			scroll_.resume();
+		} else {
+			scroll_.temp.clamp_xy({}, max_scroll);
 		}
 	}
 
@@ -599,11 +588,9 @@ public:
 	}
 protected:
 	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints limits) override {
-		auto measured = measure_viewport(limits,false);
+		auto measured = measure_viewport(limits, false);
 		if(!measured) return std::nullopt;
-		auto desired = measured->size + measured->bars;
-		if(sizing_ == layout::sizing::prefer) desired.max(get_prefer_content_extent().value_or(math::vec2{}));
-		return limits.clamp(desired);
+		return limits.clamp(measured->size + measured->bars);
 	}
 
 	bool set_direction_impl(const layout::direction_setting setting) override{
@@ -645,22 +632,31 @@ private:
 		using namespace layout;
 		const auto axis = effective_item_direction();
 		const auto viewport = limits.potential_extent();
+		const auto min_vp = limits.min_extent();
 		viewport_measure result;
 		for(unsigned pass=0; pass<3; ++pass){
 			const auto room = viewport.copy().fdim(result.bars);
+			const auto min_room = min_vp.copy().fdim(result.bars);
 			constraints child;
-			if(axis != direction::none){
-				const auto [cross,main] = get_vec_ptr(axis);
-				child.set_cross(axis,room.*cross);
+			if(axis == direction::vertical){
+				child.x = limits.x.deflate(result.bars.x);
+				child.y = at_least(arrange ? room.y : min_room.y);
+			} else if(axis == direction::horizontal){
+				child.x = at_least(arrange ? room.x : min_room.x);
+				child.y = limits.y.deflate(result.bars.y);
+			} else {
+				child.x = at_least(arrange ? room.x : min_room.x);
+				child.y = at_least(arrange ? room.y : min_room.y);
 			}
-			if(arrange) adaptor_set_prefer_extent(room);
 			auto measured = adaptor_pre_acq_size(child);
 			if(!measured) return std::nullopt;
 			result.size = *measured;
 			if(!bar_caps_size || overlay_scroll_bars_) break;
 			auto bars = result.bars;
-			if(result.size.x > room.x) bars.y = scroll_bar_stroke_;
-			if(result.size.y > room.y) bars.x = scroll_bar_stroke_;
+			const float stroke_x = scroll_bar_stroke_ * get_scaling().x;
+			const float stroke_y = scroll_bar_stroke_ * get_scaling().y;
+			if(result.size.x > room.x + 0.5f) bars.y = stroke_y;
+			if(result.size.y > room.y + 0.5f) bars.x = stroke_x;
 			if(bars == result.bars) break;
 			result.bars = bars;
 		}
@@ -669,16 +665,19 @@ private:
 
 	void update_item_layout(){
 		force_hori_scroll_enabled_ = force_vert_scroll_enabled_ = false;
-		if(auto measured = measure_viewport(content_extent(),true)){
+		if(auto measured = measure_viewport(content_extent(), true)){
 			force_hori_scroll_enabled_ = measured->bars.y > 0;
 			force_vert_scroll_enabled_ = measured->bars.x > 0;
-			slot_access::for_elem(item_,[&](elem& child){ child.restriction_extent = measured->size; });
-			adaptor_resize(measured->size,propagate_mask::lower);
+			adaptor_resize_for_layout(measured->size);
 		} else {
-			slot_access::for_elem(item_,[&](elem& child){
+			slot_access::for_elem(item_, [this](elem& child){
 				const auto axis = effective_item_direction();
-				const math::bool2 fill{axis == layout::direction::vertical,axis == layout::direction::horizontal};
-				util::apply_child_fill_axes(child,content_extent(),fill,!fill);
+				const auto vp = content_extent();
+				const auto cur = child.extent();
+				child.resize_for_layout({
+					axis == layout::direction::vertical ? vp.x : std::max(vp.x, cur.x),
+					axis == layout::direction::horizontal ? vp.y : std::max(vp.y, cur.y)
+				});
 			});
 		}
 		adaptor_layout_elem();
@@ -717,10 +716,6 @@ protected:
 		item_extent_cache_ = get_real_item_extent();
 	}
 
-	void adaptor_set_prefer_extent(math::vec2 ext){
-		slot_access::set_prefer_extent(item_adaptor, item_, ext);
-	}
-
 	void adaptor_on_context_sync_bind(){
 		slot_access::on_context_sync_bind(item_adaptor, item_);
 	}
@@ -733,8 +728,8 @@ protected:
 		return slot_access::pre_acq_size(item_adaptor, item_, bound);
 	}
 
-	bool adaptor_resize(const math::vec2 size, propagate_mask temp_mask){
-		auto rst = slot_access::resize(item_adaptor, item_, size, temp_mask);
+	bool adaptor_resize_for_layout(const math::vec2 size){
+		auto rst = slot_access::resize_for_layout(item_adaptor, item_, size);
 		item_extent_cache_ = get_real_item_extent();
 		return rst;
 	}

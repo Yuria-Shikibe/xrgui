@@ -49,7 +49,6 @@ public:
 		HeadPackage&& hp, BodyPackage&& bp)
 		: click_collapser(scene, parent, direction){
 		this->create_head([&](head_body_no_invariant& hb){
-			hb.set_sizing(layout::sizing::assigned);
 			hb.interactivity = interactivity_flag::enabled;
 			hb.set_style(style::family_variant::base_only);
 

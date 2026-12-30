@@ -101,7 +101,10 @@ void async_image_loader::settle(prepared_image_upload &item, image_load_status s
                                 std::exception_ptr error) noexcept {
     const auto ticket = item.source.ticket;
     const auto reserved = item.bytes;
-    item.source.allocation->complete(status, error);
+    image_load_status final_status{};
+    std::exception_ptr final_error;
+    if (item.source.allocation->settle_plane_upload(status, error, final_status, final_error))
+        item.source.allocation->complete(final_status, final_error);
     tasks_[ticket % completion_capacity_].reset();
     if (reserved)
         release_budget(reserved);
@@ -220,6 +223,7 @@ async_image_loader::async_image_loader(std::pmr::memory_resource *memory, vk::co
     try {
         gpu_exited_.store(false, std::memory_order_relaxed);
         gpu_thread_ = std::jthread([this] {
+            scoped_thread_domain atlas_domain{thread_domains::atlas_worker};
             gpu_work();
             gpu_exited_.store(true, std::memory_order_release);
             submission_.owner->notify();
@@ -228,7 +232,10 @@ async_image_loader::async_image_loader(std::pmr::memory_resource *memory, vk::co
         for (unsigned i = 0; i < count; ++i) {
             live_cpu_.fetch_add(1, std::memory_order_relaxed);
             try {
-                workers_[i]->thread = std::jthread([this, i] { cpu_work(i); });
+                workers_[i]->thread = std::jthread([this, i] {
+                    scoped_thread_domain atlas_domain{thread_domains::atlas_worker};
+                    cpu_work(i);
+                });
             } catch (...) {
                 live_cpu_.fetch_sub(1);
                 throw;
@@ -243,7 +250,7 @@ async_image_loader::async_image_loader(std::pmr::memory_resource *memory, vk::co
 }
 void async_image_loader::prepare(prepared_image_upload &result, unsigned index) {
     auto &source = result.source;
-    const auto &padding = source.allocation->page->padding;
+    const auto &padding = source.allocation->page->paddings[source.plane_index];
     const auto fill = [&](std::span<std::byte> bytes) {
         if (bytes.empty()) return;
         if (padding == std::array<std::byte, 4>{})
@@ -325,6 +332,7 @@ void async_image_loader::prepare(prepared_image_upload &result, unsigned index) 
     source.desc = {};
 }
 void async_image_loader::cpu_work(unsigned index) noexcept {
+    scoped_thread_domain atlas_domain{thread_domains::atlas_worker};
     for (;;) {
         const auto epoch = cpu_event_.observe();
         prepared_image_upload *item{};

@@ -216,6 +216,13 @@ public:
 	: elem(scene, parent){
 	}
 
+protected:
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints extent) override{
+		return extent.clamp(math::vec2{120.f, 16.f} * get_scaling());
+	}
+
+public:
+
 	inline progress_bar_terminal& request_receiver(){
 		if(notifier_){
 			return *notifier_;

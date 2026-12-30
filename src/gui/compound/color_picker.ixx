@@ -11,7 +11,7 @@ export import mo_yanxi.graphic.color;
 
 import mo_yanxi.gui.elem.head_body_elem;
 import mo_yanxi.gui.elem.slider;
-import mo_yanxi.gui.elem.grid;
+import mo_yanxi.react_flow.common;
 import mo_yanxi.gui.elem.label;
 import mo_yanxi.gui.elem.sequence;
 import mo_yanxi.gui.elem.text_edit;
@@ -172,13 +172,60 @@ inline auto make_alpha_gradient_slider_style(){
 }
 
 namespace cpd{
+// A color surface samples the pointer position, unlike a relative slider.
+template<class Slider>
+struct color_surface : Slider{
+	using Slider::Slider;
+	std::optional<typename Slider::array_type> original_;
+
+	void sample(math::vec2 pos){
+		const auto handle = this->get_bar_handle_extent();
+		const auto span = this->get_bar_handle_movable_extent();
+		const auto progress = (pos - handle * .5f) / span.copy().max({1.f, 1.f});
+		if(this->bar.set_progress(this->extract_vec2(progress))) this->on_changed();
+	}
+
+	void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override{
+		if(!ctx.is_target_or_bubble_phase() || event.key.as_mouse() != input_handle::mouse::LMB) return;
+		elem::on_pointer_button(ctx, event);
+		if(event.key.action == input_handle::act::press){
+			original_ = this->bar.get_progress();
+			this->set_focused_key(true);
+			sample(event.get_content_pos(ctx, *this));
+		}else if(event.key.on_release()){
+			original_.reset();
+			this->set_focused_key(false);
+		}
+		ctx.consume(*this);
+	}
+
+	void on_pointer_drag(events::event_context& ctx, const events::pointer_drag_event& event) override{
+		if(!ctx.is_target_or_bubble_phase() || !original_ || event.key.as_mouse() != input_handle::mouse::LMB) return;
+		sample(event.local_dst - this->content_src_offset());
+		ctx.consume(*this);
+	}
+
+	events::dispatch_result on_esc() override{
+		if(!original_) return events::dispatch_result::unhandled;
+		const auto initial = *original_;
+		original_.reset();
+		this->set_focused_key(false);
+		if(this->bar.set_progress(initial)) this->on_changed();
+		return events::dispatch_result::handled;
+	}
+
+	void on_last_clicked_changed(bool focused) override{
+		if(!focused) on_esc();
+	}
+};
+
 template <typename... Fns>
-struct obv_slider : slider1d{
+struct obv_slider : color_surface<slider1d>{
 	util::observable_value<float, std::decay_t<Fns>...> target;
 
 	template <typename... FnTys>
 	obv_slider(scene& scene, elem* parent, FnTys&&... fns)
-		: slider1d(scene, parent), target(std::forward<FnTys>(fns)...){
+		: color_surface<slider1d>(scene, parent), target(std::forward<FnTys>(fns)...){
 	}
 
 protected:
@@ -202,13 +249,13 @@ elem_ptr make_obv_slider(elem& parent, FnTys&&... fns){
 export
 struct hsv_picker : head_body{
 private:
-	struct sv_selection : slider2d{
+	struct sv_selection : color_surface<slider2d>{
 		hsv_picker& get_picker() const noexcept{
 			return parent_ref<hsv_picker>();
 		}
 
 		sv_selection(scene& scene, elem* parent)
-			: slider2d(scene, parent){
+			: color_surface<slider2d>(scene, parent){
 		}
 
 	protected:
@@ -315,7 +362,7 @@ private:
 		}
 	};
 
-	graphic::hsv hsv_{};
+	graphic::hsv hsv_{0, 0, 1};
 	slider1d* slider_HUE_{};
 	slider1d* slider_alpha_{};
 
@@ -338,7 +385,6 @@ public:
 	hsv_picker(scene& scene, elem* parent, layout::direction direction, bool has_alpha)
 		: head_body(scene, parent, direction){
 		interactivity = interactivity_flag::children_only;
-		set_sizing(layout::sizing::assigned);
 
 		create_head([](sv_selection& s){
 			s.set_style();
@@ -350,7 +396,6 @@ public:
 			create_body([&](head_body_no_invariant& sliders){
 				sliders.interactivity = interactivity_flag::children_only;
 				sliders.set_style();
-				sliders.set_sizing(layout::sizing::assigned);
 
 				{
 					auto& s = sliders.set_head_elem<slider1d>(make_obv_slider(sliders, [this](float hue){
@@ -372,7 +417,7 @@ public:
 					slider_alpha_ = &s;
 				}
 			}, direction);
-			set_body_size(layout::fixed(128));
+			set_body_size(layout::fixed(56));
 		} else{
 			auto& s = set_body_elem<slider1d>(make_obv_slider(*this, [this](float hue){
 				set_color_hue(hue);
@@ -381,8 +426,9 @@ public:
 			s.set_vertical(layout::transpose_layout(direction));
 			s.set_drawer(make_hue_gradient_slider_style());
 			slider_HUE_ = &s;
-			set_body_size(layout::fixed(60));
+			set_body_size(layout::fixed(28));
 		}
+		sync_sliders();
 	}
 
 	hsv_picker(scene& scene, elem* parent)
@@ -396,8 +442,30 @@ public:
 	bool set_current_color_no_propagate(graphic::color color) noexcept{
 		if(!util::try_modify(result_color_, color))return false;
 
-		hsv_ = result_color_.to_hsv();
+		auto hsv = result_color_.to_hsv();
+		if(hsv.s == 0 || hsv.v == 0) hsv.h = hsv_.h;
+		if(hsv.v == 0) hsv.s = hsv_.s;
+		hsv_ = hsv;
+		sync_sliders();
+		return true;
+	}
 
+	graphic::hsv current_hsv() const noexcept { return hsv_; }
+
+	void cancel_selection(){
+		head().on_esc();
+		slider_HUE_->on_esc();
+		if(slider_alpha_) slider_alpha_->on_esc();
+	}
+
+	void set_hsv(graphic::hsv hsv){
+		hsv_ = hsv;
+		result_color_.from_hsv(hsv);
+		sync_sliders();
+		on_color_changed(result_color_);
+	}
+
+	void sync_sliders(){
 		if(slider_HUE_){
 			slider_HUE_->bar.set_progress(0, hsv_.h);
 		}
@@ -408,7 +476,6 @@ public:
 
 		auto& sv_slider = elem_cast<sv_selection, true>(head());
 		sv_slider.bar.set_progress({hsv_.s, 1.0f - hsv_.v});
-		return true;
 	}
 	void set_current_color(graphic::color color) noexcept{
 		if(!set_current_color_no_propagate(color))return;
@@ -550,42 +617,10 @@ private:
 		return result;
 	}
 
-	struct rgba_input final : cpd::numeric_input_area<std::uint8_t>{
-		precise_color_picker* picker_{};
-		[[nodiscard]] rgba_input(scene& scene, elem* parent, precise_color_picker& picker)
-			: numeric_input_area<unsigned char>(scene, parent), picker_{&picker} {
-		}
-
-		precise_color_picker& get_picker() const noexcept{
-			return *picker_;
-		}
-
-		unsigned get_rgba_channel() const noexcept{
-			auto& cs = get_picker().rgba_channel_inputs;
-			return (unsigned)(std::ranges::find(cs, static_cast<const numeric_input_area*>(this)) - cs.begin());
-		}
-
-		void on_changed(value_type val) override{
-			auto& picker = get_picker();
-			auto& hsv_picker = picker.head();
-			auto c = hsv_picker.get_current_color();
-			switch(get_rgba_channel()){
-			case 0 : c.r = float(val) / graphic::color::max_val_f; break;
-			case 1 : c.g = float(val) / graphic::color::max_val_f; break;
-			case 2 : c.b = float(val) / graphic::color::max_val_f; break;
-			case 3 : c.a = float(val) / graphic::color::max_val_f; break;
-			default : std::unreachable();
-			}
-			if(hsv_picker.set_current_color_no_propagate(c)){
-				picker.sync_hex_input(c);
-				picker.on_color_changed(c);
-			}
-		}
-	};
-
 	struct hex_text_edit final : text_edit{
 		precise_color_picker* picker_{};
 		bool syncing_{};
+		std::optional<graphic::color> original_;
 
 		[[nodiscard]] hex_text_edit(scene& scene, elem* parent, precise_color_picker& picker)
 			: text_edit(scene, parent), picker_{&picker}{
@@ -599,6 +634,8 @@ private:
 		precise_color_picker& get_picker() const noexcept{
 			return *picker_;
 		}
+
+		void cancel_edit(){ on_esc(); }
 
 		void sync_from_color(graphic::color color){
 			const auto formatted = precise_color_picker::format_hex_color(color, get_picker().has_alpha_);
@@ -632,21 +669,35 @@ private:
 		}
 
 		void action_enter() override{
-			if(commit_text()){
-				action_select_all();
-			}
+			if(commit_text()) close();
+		}
+
+		events::dispatch_result on_esc() override{
+			if(!original_) return events::dispatch_result::unhandled;
+			get_picker().head().set_current_color(*original_);
+			close();
+			return events::dispatch_result::handled;
 		}
 
 		void on_last_clicked_changed(bool isFocused) override{
-			text_edit::on_last_clicked_changed(isFocused);
 			if(isFocused){
+				text_edit::on_last_clicked_changed(true);
+				original_ = get_picker().head().get_current_color();
+				core_.reset_state();
 				action_select_all();
-			} else if(!syncing_ && !commit_text()){
-				sync_from_color(get_picker().head().get_current_color());
+			} else if(original_){
+				if(!commit_text()) get_picker().head().set_current_color(*original_);
+				close();
 			}
 		}
 
 	private:
+		void close(){
+			original_.reset();
+			sync_from_color(get_picker().head().get_current_color());
+			text_edit::on_last_clicked_changed(false);
+		}
+
 		bool commit_text(){
 			auto parsed = precise_color_picker::parse_hex_color(
 				get_text(), get_picker().has_alpha_, hex_parse_mode::commit);
@@ -660,36 +711,56 @@ private:
 		}
 	};
 
-	std::array<rgba_input*, 4> rgba_channel_inputs{};
+	std::array<numeric_input_area<float>*, 7> channels_{};
 	hex_text_edit* hex_input_{};
 	bool has_alpha_{true};
 
-	void sync_rgba_inputs(graphic::color color){
-		const auto rgba = color_to_rgba8(color);
-		for(int i = 0; i < rgba.size(); ++i){
-			if(auto c = rgba_channel_inputs[i])c->set_value_no_propagate(rgba[i]);
+	void sync_channels(graphic::color color){
+		const auto hsv = head().current_hsv();
+		const float values[]{color.r, color.g, color.b, color.a, hsv.h, hsv.s, hsv.v};
+		for(std::size_t i = 0; i < channels_.size(); ++i){
+			if(auto c = channels_[i]) c->set_value_no_propagate(values[i]);
 		}
+		if(!hex_input_->is_focused_key()) hex_input_->sync_from_color(color);
 	}
 
-	void sync_hex_input(graphic::color color){
-		if(hex_input_)hex_input_->sync_from_color(color);
+	void change_channel(int i, float value){
+		if(i < 4){
+			auto c = head().get_current_color();
+			float* channels[]{&c.r, &c.g, &c.b, &c.a};
+			*channels[i] = value;
+			head().set_current_color(c);
+		}else{
+			auto hsv = head().current_hsv();
+			float* channels[]{&hsv.h, &hsv.s, &hsv.v};
+			*channels[i - 4] = value;
+			head().set_hsv(hsv);
+		}
 	}
 
 	void set_color_from_hex_input(graphic::color color){
-		if(head().set_current_color_no_propagate(color)){
-			sync_rgba_inputs(color);
-			sync_hex_input(color);
-			on_color_changed(color);
-		} else{
-			sync_hex_input(color);
-		}
+		head().set_current_color(color);
 	}
 
 protected:
 	virtual void on_color_changed(graphic::color color){
+		if(changed) changed(color);
 
 	}
 public:
+	std::function<void(graphic::color)> changed;
+
+	void set_color(graphic::color color){
+		if(hex_input_->is_focused_key()) return;
+		for(auto* input : channels_) if(input && input->editing()) return;
+		if(head().set_current_color_no_propagate(color)) sync_channels(color);
+	}
+
+	void cancel_edit(){
+		head().cancel_selection();
+		for(auto* input : channels_) if(input) input->cancel_edit();
+		if(hex_input_) hex_input_->cancel_edit();
+	}
 
 	struct precise_hsv_picker final : hsv_picker{
 		precise_color_picker& parent_ref() const noexcept{
@@ -701,8 +772,7 @@ public:
 	protected:
 		void on_color_changed(graphic::color color) override{
 			auto& p = parent_ref();
-			p.sync_rgba_inputs(color);
-			p.sync_hex_input(color);
+			p.sync_channels(color);
 			p.on_color_changed(color);
 		}
 	};
@@ -713,156 +783,58 @@ public:
 
 	[[nodiscard]] precise_color_picker(scene& scene, elem* parent, const layout::directional_layout_specifier direction, float input_area_height, bool has_alpha = true)
 	: head_body(scene, parent, direction), has_alpha_{has_alpha}{
-		using namespace std::literals;
-		static constexpr std::u32string_view titles[]{U"R: "sv, U"G: "sv, U"B: "sv, U"A: "sv, U"HEX: "sv};
-
 		create_head([](precise_hsv_picker& s){
 			s.set_style();
-		});
-		set_sizing(layout::sizing::assigned);
+		}, layout::direction::horizontal, has_alpha);
 
-		if(head_body::get_direction() == layout::direction::horizontal){
-			create_body([&](sequence& s){
-				s.set_sizing(layout::sizing::assigned);
-				s.template_cell.set_pad({4, 4});
-				s.set_style();
-
-				auto total = 3 + has_alpha;
-				for(int i = 0; i < total; ++i){
-					s.create_back([i](gui::direct_label& e){
-						e.set_style();
-						e.set_self_border({.left = 4});
-						e.set_fit_type(label_fit_type::scl);
-						e.set_tokenized_text({titles[i]});
-					}).cell().fill(1);
-					s.create_back([&](rgba_input& e){
-						e.set_style();
-						rgba_channel_inputs[i] = &e;
-					}, *this).cell().fill(1.7f);
-					if(i != total - 1){
-						s.create_back([](elem& e){
-							e.set_style();
-						}).cell().fill(.3f);
-					}
-				}
-				s.create_back([](elem& e){
-					e.set_style();
-				}).cell().fill(.3f);
-				s.create_back([](gui::direct_label& e){
-					e.set_style();
-					e.set_self_border({.left = 4});
-					e.set_fit_type(label_fit_type::scl);
-					e.set_tokenized_text({titles[4]});
-				}).cell().fill(1.4f);
-				s.create_back([&](hex_text_edit& e){
-					e.set_style();
-					e.set_view_type(text_edit_view_type::align_y);
-					e.set_sizing(layout::sizing::assigned);
-					e.text_entire_align = align::pos::center;
-					hex_input_ = &e;
-				}, *this).cell().fill(3.2f);
-			}, layout::direction::vertical);
-
-			set_body_size(input_area_height);
-		} else {
-			const float controls_height = input_area_height * (has_alpha ? 3.f : 4.f);
-
-			// 提取一个通用的 Lambda，用于创建单个通道（Label + Input）的横向结构
-			auto create_channel_view = [&](head_body_no_invariant& s, int i) {
-				s.set_sizing(layout::sizing::assigned);
-				s.create_head([i](gui::direct_label& e) {
-					e.set_style();
-					e.set_self_border({.left = 4});
-					e.set_fit_type(label_fit_type::scl);
-					e.set_tokenized_text({titles[i]});
-				});
-				s.create_body([&, i](rgba_input& e) {
-					e.set_style();
-					rgba_channel_inputs[i] = &e;
-				}, *this);
-				s.set_head_size(layout::fill(1.f));
-				s.set_body_size(layout::fill(1.7f));
-				s.set_pad(4);
-			};
-
-			auto create_hex_view = [&](head_body_no_invariant& s) {
-				s.set_sizing(layout::sizing::assigned);
-				s.create_head([](gui::direct_label& e) {
-					e.set_style();
-					e.set_self_border({.left = 4});
-					e.set_fit_type(label_fit_type::scl);
-					e.set_tokenized_text({titles[4]});
-				});
-				s.create_body([&](hex_text_edit& e) {
-					e.set_style();
-					e.set_view_type(text_edit_view_type::align_y);
-					e.set_sizing(layout::sizing::assigned);
-					e.text_entire_align = align::pos::center;
-					hex_input_ = &e;
-				}, *this);
-				s.set_head_size(layout::fill(1.f));
-				s.set_body_size(layout::fill(4.f));
-				s.set_pad(4);
-			};
-
-			if(has_alpha){
-				create_body(
-					[&](sequence& controls){
-						controls.set_style();
-						controls.set_sizing(layout::sizing::assigned);
-						controls.template_cell.set_pad({4, 4});
-
-						controls.create_back([&](grid& table){
-							table.set_sizing(layout::sizing::intrinsic);
-							table.set_style();
-
-							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 0); }, layout::direction::vertical).cell().extent = {
-									{.type = grid_extent_type::src_extent, .desc = {0, 1},},
-									{.type = grid_extent_type::src_extent, .desc = {0, 1},},
-								};
-							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 1); }, layout::direction::vertical).cell().extent = {
-									{.type = grid_extent_type::src_extent, .desc = {1, 1},},
-									{.type = grid_extent_type::src_extent, .desc = {0, 1},},
-								};
-							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 2); }, layout::direction::vertical).cell().extent = {
-									{.type = grid_extent_type::src_extent, .desc = {0, 1},},
-									{.type = grid_extent_type::src_extent, .desc = {1, 1},},
-								};
-							table.create_back([&](head_body_no_invariant& s){ create_channel_view(s, 3); }, layout::direction::vertical).cell().extent = {
-									{.type = grid_extent_type::src_extent, .desc = {1, 1},},
-									{.type = grid_extent_type::src_extent, .desc = {1, 1},},
-								};
-						}, math::vector2<grid_dim_spec>{
-							repeat_track{2, {layout::fill(), {4, 4}}},
-							repeat_track{2, {layout::fill(), {4, 4}}}
-						}).cell().fill(2.f);
-
-						controls.create_back([&](head_body_no_invariant& row){
-							create_hex_view(row);
-						}, layout::direction::vertical).cell().fill(1.f);
-					});
-			} else{
-				create_body([&](sequence& s){
-					s.set_style();
-					s.set_sizing(layout::sizing::assigned);
-					s.template_cell.set_pad({4, 4});
-					for(int i = 0; i < 3; ++i){
-						s.create_back([&, i](head_body_no_invariant& row){
-							create_channel_view(row, i);
-						}, layout::direction::vertical).cell().fill(1.f);
-					}
-					s.create_back([&](head_body_no_invariant& row){
-						create_hex_view(row);
-					}, layout::direction::vertical).cell().fill(1.f);
-				}, layout::direction::horizontal);
-			}
-
-			set_body_size(controls_height);
+		const bool side = get_direction() == layout::direction::horizontal;
+		auto& controls = emplace_body<sequence>(layout::direction::vertical);
+		controls.set_style();
+		auto add_row = [&]() -> sequence& {
+			auto row = controls.emplace_back<sequence>(layout::direction::horizontal);
+			row.cell().fill();
+			row.elem().set_style();
+			row.elem().template_cell.set_pad({2, 2});
+			return row.elem();
+		};
+		auto caption = [](sequence& row, std::u32string_view name){
+			row.create_back([name](direct_label& label){
+				label.set_style();
+				label.set_fit_type(label_fit_type::scl);
+				label.set_tokenized_text({name});
+			}).cell().set_size(name.size() > 1 ? 36.f : 20.f);
+		};
+		auto add_channel = [&](sequence& row, int i){
+			constexpr std::u32string_view titles[]{U"R", U"G", U"B", U"A", U"H", U"S", U"V"};
+			caption(row, titles[i]);
+			row.create_back([&, i](numeric_input_area<float>& input){
+				channels_[i] = &input;
+				input.set_style();
+				input.configure({.minimum = 0, .maximum = 1, .pixels_per_step = 2,
+					.snap = i < 3 ? 1. : 0., .precision = i < 3 ? 0 : 1, .buttons = !side,
+					.wrap = i == 4, .unit = i < 3 ? numeric_unit{255} :
+						i == 4 ? numeric_unit{360, "\u00b0"} : numeric_unit::percent()});
+				auto& listener = react_flow::attach(input, react_flow::make_listener(
+					[this, i](float value){ change_channel(i, value); }));
+				react_flow::connect_chain(input.get_provider(), listener);
+			}).cell().fill();
+		};
+		for(int i = 0; i < 3; ++i){
+			auto& row = add_row();
+			add_channel(row, i);
+			add_channel(row, i + 4);
 		}
-		for(int i = 0; i < rgba_channel_inputs.size(); ++i){
-			if(auto c = rgba_channel_inputs[i])c->set_value_no_propagate(std::numeric_limits<std::uint8_t>::max());
-		}
-		sync_hex_input(head().get_current_color());
+		auto& last = add_row();
+		if(has_alpha) add_channel(last, 3);
+		caption(last, U"HEX");
+		last.create_back([&](hex_text_edit& e){
+			e.set_style();
+			e.set_view_type(text_edit_view_type::align_y);
+			e.text_entire_align = align::pos::center;
+			hex_input_ = &e;
+		}, *this).cell().fill(1.35f);
+		set_body_size(side ? input_area_height : input_area_height * 4);
+		sync_channels(head().get_current_color());
 	}
 
 	[[nodiscard]] precise_color_picker(scene& scene, elem* parent)

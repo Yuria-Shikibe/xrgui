@@ -204,11 +204,10 @@ export struct grid : universal_group<grid_cell>{
 private:
 	math::vector2<grid_dim_spec> extent_spec_{};
 	mr::heap_vector<cell_grid_state> occupancy_{get_heap_allocator<cell_grid_state>()};
-	layout::sizing policy_{};
 	math::vec2 gap_{};
 
 protected:
-	virtual void describe(layout::track_layout& result, math::vec2 available, bool arrange){
+	virtual void describe(layout::track_layout& result, layout::constraints limits, bool arrange){
 		auto build = [](const grid_dim_spec& spec, std::vector<layout::track>& tracks){
 			tracks.reserve(spec.size());
 			for(std::uint32_t i=0;i<spec.size();++i) tracks.push_back(spec[i]);
@@ -223,20 +222,20 @@ protected:
 			auto& slot = cells_[i];
 			const auto& area = occupancy_[i].actual;
 			if(arrange) slot.element->set_layout_excluded(area.is_zero_area());
-			if(!area.is_zero_area()) result.children.push_back({slot.element,&slot.cell,
+			if(!area.is_zero_area()) result.children.push_back({slot.element,&slot.cell,&slot.allocated_region,
 				{area.get_src_x(),area.get_end_x()-area.get_src_x()},
 				{area.get_src_y(),area.get_end_y()-area.get_src_y()}});
 		}
 	}
 
-	math::vec2 compute(math::vec2 available, bool arrange){
+	math::vec2 compute(layout::constraints limits, bool arrange){
 		layout::track_layout result;
 		result.gap = gap_;
 		result.children.reserve(cells_.size());
-		describe(result,available,arrange);
-		return result.run(*this,available,arrange,is_pos_smooth());
+		describe(result,limits,arrange);
+		return result.run(*this,limits,arrange,is_pos_smooth());
 	}
-	void invalidate(){ notify_layout_changed(propagate_mask::upper | propagate_mask::force_upper); }
+	void invalidate(){ invalidate_layout_content(); }
 
 public:
 	grid(scene& s, elem* parent) : universal_group(s,parent){}
@@ -249,38 +248,42 @@ public:
 	[[nodiscard]] math::usize2 grid_extent() const noexcept {
 		return {extent_spec_.x.size(),extent_spec_.y.size()};
 	}
-	void set_sizing(layout::sizing value){ if(util::try_modify(policy_,value)) invalidate(); }
-	layout::sizing get_sizing() const noexcept { return policy_; }
 	void set_gap(math::vec2 value){ if(util::try_modify(gap_,value)) invalidate(); }
 	void layout_elem() override {
-		auto bounds = clip_border_from(restriction_extent,border_extent());
-		if(policy_ != layout::sizing::assigned && !bounds.tight()){
-			auto desired = pre_acquire_size_impl(bounds).value();
-			resize(desired+border_extent(),propagate_mask::force_upper);
-		}
 		compute(content_extent(),true);
 		universal_group::layout_elem();
 	}
 	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints limits) override {
-		auto desired = compute(limits.potential_extent(),false);
-		if(policy_ == layout::sizing::prefer) desired.max(get_prefer_content_extent().value_or(math::vec2{}));
-		return limits.clamp(desired);
+		return compute(limits,false);
 	}
 };
 
-export struct uniform_grid : grid {
-	using grid::grid;
-	void set_min_item_width(float value){ min_width_ = std::max(1.f,value); columns_ = 0; fixed_ = false; invalidate(); }
-	void set_columns(std::size_t value){ columns_ = value; invalidate(); }
-	void set_item_aspect_ratio(float value){ ratio_ = std::max(.001f,value); height_.reset(); invalidate(); }
-	void set_item_height(float value){ height_ = std::max(0.f,value); invalidate(); }
+export struct uniform_grid : universal_group<layout::basic_cell> {
+	using universal_group::universal_group;
+	void set_gap(math::vec2 value){ if(util::try_modify(gap_,value)) invalidate_layout_content(); }
+	void set_min_item_width(float value){ min_width_ = std::max(1.f,value); columns_ = 0; fixed_ = false; invalidate_layout_content(); }
+	void set_columns(std::size_t value){ columns_ = value; invalidate_layout_content(); }
+	void set_item_aspect_ratio(float value){ ratio_ = std::max(.001f,value); height_.reset(); invalidate_layout_content(); }
+	void set_item_height(float value){ height_ = std::max(0.f,value); invalidate_layout_content(); }
 	void set_item_width(float value){ set_min_item_width(value); fixed_ = true; }
+	void layout_elem() override {
+		compute(content_extent(),true);
+		universal_group::layout_elem();
+	}
+	std::optional<math::vec2> pre_acquire_size_impl(layout::constraints limits) override {
+		return compute(limits,false);
+	}
 private:
+	math::vec2 gap_{};
 	float min_width_{96}, ratio_{1};
 	bool fixed_{};
 	std::optional<float> height_;
 	std::size_t columns_{};
-	void describe(layout::track_layout& result, math::vec2 available, bool arrange) override {
+	math::vec2 compute(layout::constraints limits, bool arrange){
+		layout::track_layout result;
+		result.gap = gap_;
+		result.children.reserve(cells_.size());
+		const auto available = limits.potential_extent();
 		const auto scale = get_scaling();
 		const float gap = result.gap.x * scale.x;
 		const float w = min_width_ * scale.x;
@@ -292,10 +295,11 @@ private:
 			if(slot.element->is_collapsed()) continue;
 			if(index % n == 0) result.rows.push_back({height_ ? layout::fixed(*height_) :
 				layout::fixed(scale.y > 0 ? width/ratio_/scale.y : 0)});
-			result.children.push_back({slot.element,&slot.cell,{index%n},{index/n}});
+			result.children.push_back({slot.element,&slot.cell,&slot.allocated_region,{index%n},{index/n}});
 			++index;
 		}
 		if(index) result.columns.resize(n,{layout::fixed(scale.x > 0 ? width/scale.x : 0)});
+		return result.run(*this,limits,arrange,is_pos_smooth());
 	}
 };
 }

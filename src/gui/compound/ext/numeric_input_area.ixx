@@ -1,460 +1,382 @@
-module;
-
-#include <mo_yanxi/adapted_attributes.hpp>
-
 export module mo_yanxi.gui.compound.numeric_input_area;
 
 import std;
+import mo_yanxi.gui.infrastructure;
 import mo_yanxi.gui.elem.text_edit;
 import mo_yanxi.gui.elem.sequence;
 import mo_yanxi.gui.elem.label;
 import mo_yanxi.gui.elem.flipper;
 import mo_yanxi.gui.elem.arrow_elem;
-import mo_yanxi.snap_shot;
-
 import mo_yanxi.math;
-import mo_yanxi.log;
+import mo_yanxi.react_flow;
 
-namespace mo_yanxi::gui::cpd{
-template <typename T>
-consteval std::size_t get_max_chars_size() {
-	if constexpr (std::is_floating_point_v<T>) {
-		/* 对于浮点数：最大有效位数 + 符号位 + 小数点 + 'e' + 指数符号 + 最大指数位数 (约4位) */
-		return std::numeric_limits<T>::max_digits10 + 10;
-	} else if constexpr (std::is_integral_v<T>) {
-		/*
-		 *	对于整数：
-		 *	digits10 是可以无损表示的十进制位数
-		 *	+1 涵盖最后一位可能的额外数字（例如 8位整数 digits10 为 2，但最大可达 128 三位数）
-		 *	+1 涵盖负数可能的负号 '-'
-		 *	+1 作为额外的安全冗余
-		 */
-		return std::numeric_limits<T>::digits10 + 3;
-	} else {
-		return 32;
-	}
-}
+export namespace mo_yanxi::gui::cpd {
+struct numeric_unit {
+    double scale{1};
+    std::string suffix{};
+    double (*to_display)(double){};
+    double (*to_storage)(double){};
 
-template <typename CharT, typename T, typename ParamT>
-constexpr bool string_to_arithmetic_impl(std::basic_string_view<CharT> sv, T& value, ParamT param) noexcept {
-	if constexpr (std::same_as<CharT, char>) {
-		auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), value, param);
-		return ec == std::errc{};
-	} else {
-		static constexpr std::size_t static_buf_size = get_max_chars_size<T>();
-
-		if (sv.size() > static_buf_size) {
-			return false;
-		}
-
-		char stack_buf[static_buf_size];
-
-		auto is_out_of_bounds = [](CharT c) {
-			return c > static_cast<CharT>(std::numeric_limits<char>::max());
-		};
-
-		if (std::ranges::any_of(sv, is_out_of_bounds)) {
-			return false;
-		}
-
-		std::ranges::copy(sv | std::views::transform([](auto c) { return static_cast<char>(c); }), std::ranges::begin(stack_buf));
-
-		auto [ptr, ec] = std::from_chars(stack_buf, stack_buf + sv.size(), value, param);
-		return ec == std::errc{};
-	}
-}
-
-template <typename CharT, std::integral T>
-constexpr bool parse_string_to_arithmetic(std::basic_string_view<CharT> sv, T& value, int base = 10) noexcept {
-	return cpd::string_to_arithmetic_impl(sv, value, base);
-}
-
-template <typename CharT, std::floating_point T>
-constexpr bool parse_string_to_arithmetic(std::basic_string_view<CharT> sv, T& value, std::chars_format fmt = std::chars_format::general) noexcept {
-	return cpd::string_to_arithmetic_impl(sv, value, fmt);
-}
-
-template <typename T, std::invocable<std::string_view> Fn>
-	requires std::is_arithmetic_v<T>
-constexpr decltype(auto) process_arithmetic_to_string(T value, Fn&& f) noexcept(std::is_nothrow_invocable_v<Fn&&, std::string_view>) {
-	static constexpr std::size_t buf_size = get_max_chars_size<T>();
-	char buffer[buf_size + 1] ADAPTED_INDETERMINATE;
-	auto [ptr, ec] = std::to_chars(buffer, buffer + buf_size, value);
-	if (ec == std::errc{}) {
-		*ptr = '\0';
-
-		std::string_view sv(buffer, ptr - buffer);
-		return std::invoke(std::forward<Fn>(f), sv);
-	} else {
-		log::fatal({"NumericInput"}, "std::to_chars conversion failed");
-		std::terminate();
-	}
-}
-
-struct general_arrow  : arrow_elem<general_arrow>{
-protected:
-	bool decr_{};
-
-public:
-	[[nodiscard]] general_arrow(scene& scene, elem* parent, bool decr)
-		: arrow_elem<general_arrow>(scene, parent),
-		  decr_(decr){
-		interactivity = interactivity_flag::enabled;
-	}
-
-
-	float get_arrow_angle() const noexcept{
-		return decr_ ? - math::pi : 0;
-	}
-
+    static numeric_unit degrees() { return {180.0 / std::numbers::pi, "\u00b0"}; }
+    static numeric_unit percent() { return {100, "%"}; }
+    double display(double v) const { return to_display ? to_display(v) : v * scale; }
+    double storage(double v) const { return to_storage ? to_storage(v) : v / scale; }
 };
 
-enum struct drag_state : std::uint8_t{
-	none,
-	standard,
-	precise
-};
+// Bounds and choices use storage units. Step, snap and precision use display units.
+template<class T>
+struct numeric_options {
+    static_assert(std::is_arithmetic_v<T> && !std::same_as<T, bool>);
+    T minimum{std::numeric_limits<T>::lowest()}, maximum{std::numeric_limits<T>::max()};
+    double step{1}, pixels_per_step{8}, snap{};
+    int precision{-1};
+    bool text_input{true}, buttons{}, wrap{}, live{true};
+    numeric_unit unit{};
+    std::span<const T> choices{};
+    bool trim_zeros{};
+    std::function<std::string(double)> formatter{};
 
-export
-template <typename T>
-struct numeric_input_area : flipper<2>{
-	using value_type = T;
-
-private:
-	struct arrow : general_arrow{
-		using general_arrow::general_arrow;
-
-		numeric_input_area& get_area() const{
-			const elem& self = *this;
-			return self.parent_ref<sequence, true>().parent_ref<numeric_input_area<T>, true>();
-		}
-
-			void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override{
-				general_arrow::on_pointer_button(ctx, event);
-				if(!ctx.is_target_or_bubble_phase()) return;
-				if(!is_disabled() && event.key.on_release() && event.within_elem(ctx, *this)){
-					numeric_input_area& area = get_area();
-					auto current = area.get_current_value();
-					auto step = area.move_step_;
-
-					value_type next_val = current;
-
-					if(decr_){
-						if constexpr (std::is_signed_v<value_type>) {
-							if (step > 0 && current >= area.valid_rng.from + step) {
-								next_val = current - step;
-							} else {
-								next_val = area.valid_rng.from;
-							}
-						} else {
-							// 无符号整数需要先判断再做减法，避免回绕
-							if (current >= step && (current - step) >= area.valid_rng.from) {
-								next_val = current - step;
-							} else {
-								next_val = area.valid_rng.from;
-							}
-						}
-					}else{
-						if constexpr (std::is_signed_v<value_type>) {
-							if (step > 0 && current <= area.valid_rng.to - step) {
-								next_val = current + step;
-							} else {
-								next_val = area.valid_rng.to;
-							}
-						} else {
-							// 无符号整数减法前先判断，避免 to - current 下溢
-							if ((area.valid_rng.to - current) >= step) {
-								next_val = current + step;
-							} else {
-								next_val = area.valid_rng.to;
-							}
-						}
-					}
-
-					area.set_value(next_val);
-				}
-			ctx.consume(*this);
-		}
-	};
-
-	struct numeric_text_edit : text_edit{
-		numeric_input_area& get_area() const{
-			return parent_ref<numeric_input_area, true>();
-		}
-
-		[[nodiscard]] numeric_text_edit(scene& scene, elem* parent)
-			: text_edit(scene, parent){
-		}
-
-
-		void action_enter() override{
-			update_();
-		}
-
-		void on_last_clicked_changed(bool isFocused) override{
-			text_edit::on_last_clicked_changed(isFocused);
-
-			if(!isFocused){
-				update_();
-				get_area().switch_to(0);
-			}
-		}
-	private:
-		void update_(){
-			value_type val ADAPTED_INDETERMINATE;
-			if(cpd::parse_string_to_arithmetic(get_text(), val)){
-				get_area().update_value_from_text_edit(val, get_text());
-				get_area().switch_to(0);
-			}else{
-				set_input_invalid();
-			}
-		}
-	};
-
-	math::section<value_type> valid_rng{std::numeric_limits<value_type>::lowest(), std::numeric_limits<value_type>::max()};
-	value_type cur_{};
-	value_type move_step_{value_type(1)};
-
-	snap_shot<float> drag_temp_move_value_{};
-	value_type drag_temp_value_{};
-
-	drag_state drag_state_{};
-	float drag_sensitivity_{10};
-
-	text_edit* text_edit_;
-	direct_label* label_;
-
-	std::array<arrow*, 2> get_arrows() const noexcept{
-		auto rng = elem_cast<sequence, false>(*candidates_[0]).exposed_children();
-		return {&elem_cast<arrow, false>(*rng.front()), &elem_cast<arrow, false>(*rng.back())};
-	}
-
-	void update_arrow_(value_type val){
-		auto arrows = get_arrows();
-		arrows.front()->set_disabled(val <= valid_rng.from);
-		arrows.back()->set_disabled(val >= valid_rng.to);
-	}
-
-	void update_value_logically(value_type val){
-		if(util::try_modify(cur_, val)){
-			this->on_changed(val);
-		}
-
-		this->update_arrow_(val);
-	}
-
-	void update_value_from_text_edit(value_type val, std::u32string_view text){
-		auto v = std::clamp(val, valid_rng.from, valid_rng.to);
-		if(val == v){
-			label_->set_tokenized_text({text, typesetting::tokenize_tag::raw});
-			this->update_value_logically(v);
-		}else{
-			set_value(v);
-		}
-	}
-
-	value_type get_drag_temp_val_() const noexcept{
-		if constexpr (std::is_integral_v<value_type>) {
-			// 将偏移量转为双精度浮点计算，避免计算过程中的截断与溢出
-			double raw_offset = (static_cast<double>(drag_temp_move_value_.temp) / drag_sensitivity_) * static_cast<double>(move_step_);
-			if (raw_offset > 0) {
-				// 在 double 层面进行判断，彻底避免大额度 raw_offset 转为整型时的溢出回绕
-				double max_allowed_offset = static_cast<double>(std::numeric_limits<value_type>::max()) - static_cast<double>(drag_temp_value_);
-				if (raw_offset >= max_allowed_offset) {
-					return valid_rng.to;
-				}
-				value_type offset = static_cast<value_type>(raw_offset);
-				return valid_rng.clamp(drag_temp_value_ + offset);
-			} else if (raw_offset < 0) {
-				double max_abs_offset = static_cast<double>(drag_temp_value_) - static_cast<double>(std::numeric_limits<value_type>::lowest());
-				double abs_raw_offset = -raw_offset;
-				if (abs_raw_offset >= max_abs_offset) {
-					return valid_rng.from;
-				}
-				value_type abs_offset = static_cast<value_type>(abs_raw_offset);
-				return valid_rng.clamp(drag_temp_value_ - abs_offset);
-			}
-			return valid_rng.clamp(drag_temp_value_);
-		} else {
-			// 浮点数不易发生典型的溢出回绕，直接计算并钳制
-			value_type offset = static_cast<value_type>((drag_temp_move_value_.temp / drag_sensitivity_) * static_cast<float>(move_step_));
-			return valid_rng.clamp(drag_temp_value_ + offset);
-		}
-	}
-
-	void set_text_display_(value_type val){
-		cpd::process_arithmetic_to_string(val, [this](std::string_view sv){
-			this->label_->set_tokenized_text({sv, typesetting::tokenize_tag::raw});
-		});
-	}
-
-public:
-	virtual void on_changed(value_type val){
-
-	}
-
-    void set_limits(value_type minimum, value_type maximum, value_type step) {
-        if (!(minimum <= maximum && step > 0)) throw std::invalid_argument("invalid numeric input range");
-        valid_rng={minimum,maximum};
-        move_step_=step;
-        set_value_no_propagate(cur_);
-        update_arrow_(cur_);
+    void validate() const {
+        if (!(minimum <= maximum && std::isfinite(minimum) && std::isfinite(maximum) &&
+              step > 0 && std::isfinite(step) && pixels_per_step > 0 && std::isfinite(pixels_per_step) &&
+              snap >= 0 && std::isfinite(snap) && precision >= -1 && unit.scale > 0 && std::isfinite(unit.scale)) ||
+            (bool(unit.to_storage) != bool(unit.to_display)) ||
+            (wrap && (!(maximum > minimum) || !std::isfinite(double(maximum) - double(minimum)))) ||
+            (!choices.empty() && (choices.front() < minimum || choices.back() > maximum || wrap ||
+             std::ranges::any_of(choices, [](T v){ return !std::isfinite(v); }) ||
+             std::ranges::adjacent_find(choices, std::greater_equal<>{}) != choices.end())))
+            throw std::invalid_argument("Invalid numeric input options");
     }
 
-    void set_value(value_type val) {
-		val = std::clamp(val, valid_rng.from, valid_rng.to);
-		if(get_current_value() == val)return;
-		this->set_text_display_(val);
-		this->update_value_logically(val);
-	}
+    T normalize(double v) const {
+        const double lo = double(minimum), hi = double(maximum);
+        if (!std::isfinite(v)) throw std::invalid_argument("Non-finite numeric value");
+        if constexpr (std::integral<T>) v = std::round(v);
+        if (wrap && (v < lo || v >= hi)) {
+            const double period = hi - lo;
+            v = std::fmod(v - lo, period);
+            v += v < 0 ? hi : lo;
+        }
+        T result = v <= lo ? minimum : v >= hi ? maximum : static_cast<T>(v);
+        if (wrap && result == maximum) result = minimum;
+        if (choices.empty()) return result;
+        auto it = std::ranges::lower_bound(choices, result);
+        if (it == choices.end()) return choices.back();
+        if (it == choices.begin()) return *it;
+        return double(*it) - v < v - double(it[-1]) ? *it : it[-1];
+    }
 
-	void set_value_no_propagate(value_type val) {
-		val = std::clamp(val, valid_rng.from, valid_rng.to);
-		if(get_current_value() == val)return;
-		cur_ = val;
-		this->set_text_display_(val);
-		this->update_arrow_(val);
-	}
+    T offset(T start, double steps, bool force_snap = false) const {
+        if (!choices.empty()) {
+            const auto index = std::ranges::lower_bound(choices, start) - choices.begin();
+            const auto next = std::clamp(double(index) + std::trunc(steps), 0., double(choices.size() - 1));
+            return choices[static_cast<std::size_t>(next)];
+        }
+        double v = unit.display(start) + steps * step;
+        const double grid = force_snap ? step : snap;
+        if (grid > 0) v = std::round(v / grid) * grid;
+        const auto raw = unit.storage(v);
+        return std::isfinite(raw) ? normalize(raw) : start;
+    }
 
-	value_type get_current_value() const noexcept{
-		return cur_;
-	}
+    std::optional<T> parse(std::u32string_view input) const {
+        const auto first = input.find_first_not_of(U" \t\r\n");
+        if (first == input.npos) return {};
+        input = input.substr(first, input.find_last_not_of(U" \t\r\n") - first + 1);
+        if (input.front() == U'+') {
+            input.remove_prefix(1);
+            if (input.empty() || input.front() == U'+' || input.front() == U'-') return {};
+        }
+        std::string s;
+        for (auto ch : input) {
+            if (ch > 127) return {};
+            s.push_back(static_cast<char>(ch));
+        }
+        double val{};
+        const auto end = s.data() + s.size();
+        const auto [ptr, ec] = std::from_chars(s.data(), end, val);
+        if (ec != std::errc{} || ptr != end || !std::isfinite(val)) return {};
+        const double raw = unit.storage(val);
+        if (!std::isfinite(raw)) return {};
+        if constexpr (std::integral<T>) if (std::trunc(raw) != raw) return {};
+        return normalize(raw);
+    }
 
-	[[nodiscard]] numeric_input_area(scene& scene, elem* parent)
-		: flipper<2>(scene, parent){
+    std::string format(T value, bool edit = false) const {
+        const auto v = unit.display(value);
+        if (edit || (!formatter && precision < 0)) {
+            if (unit.scale == 1 && !unit.to_display) return std::format("{}", value);
+            return std::format("{}", v);
+        }
+        if (formatter) return formatter(v);
+        auto s = std::format("{:.{}f}", v, precision);
+        if (trim_zeros && precision > 0) {
+            while (s.back() == '0') s.pop_back();
+            if (s.back() == '.') s.pop_back();
+        }
+        return s;
+    }
+};
 
-		interactivity = interactivity_flag::enabled;
-		extend_focus_until_mouse_drop = true;
-		
-		set_sizing(layout::sizing::assigned);
-		this->create(0, [this](sequence& display){
-			display.template_cell.set_pad({4, 4});
-			display.set_layout_spec(layout::layout_specifier::fixed(layout::direction::horizontal));
-			display.set_style();
-			display.set_sizing(layout::sizing::assigned);
-			display.create_back([this](arrow& a){
-				a.set_min_extent({24, 0});
-				a.config.margin = 2;
-				a.set_self_border(gui::border_t{.left = 2}.set_vert(2));
-				util::sync_set_elem_style(a, style::family_variant::base_only);
-			}, true).cell().set_size(layout::aspect(.56f));
-			display.create_back([this](direct_label& label){
-				label_ = &label;
-				label.text_entire_align = align::pos::center;
-				label.set_sizing(layout::sizing::assigned);
-				label.set_style();
-				label.set_fit_type(label_fit_type::scl);
-			}).cell().fill();
-			display.create_back([this](arrow& a){
-				a.set_min_extent({24, 0});
-				a.config.margin = 2;
-				a.set_self_border(gui::border_t{.right = 2}.set_vert(2));
-				util::sync_set_elem_style(a, style::family_variant::base_only);
-			}, false).cell().set_size(layout::aspect(.56f));
-		});
+template<class T>
+struct numeric_input_area : flipper<2> {
+    using value_type = T;
+private:
+    struct arrow : arrow_elem<arrow> {
+        numeric_input_area& field;
+        int direction;
+        arrow(scene& s, elem* parent, numeric_input_area& owner, int dir)
+            : arrow_elem<arrow>(s, parent), field(owner), direction(dir) {
+            this->interactivity = interactivity_flag::enabled;
+        }
+        float get_arrow_angle() const noexcept { return direction < 0 ? -math::pi : 0.f; }
+        void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override {
+            if (!ctx.is_target_or_bubble_phase() || event.key.as_mouse() != input_handle::mouse::LMB) return;
+            if (event.key.action == input_handle::act::press && !this->is_disabled() && !field.is_disabled())
+                field.begin_step(direction);
+            // Capture on the field: reaching the limit may disable this arrow before release.
+            ctx.consume(field);
+        }
+    };
+    struct editor : text_edit {
+        using text_edit::text_edit;
+        numeric_input_area& field() const { return parent_ref<numeric_input_area, true>(); }
+        void on_last_clicked_changed(bool focused) override {
+            auto& area = field();
+            if (area.mode_ != interaction::text) return;
+            text_edit::on_last_clicked_changed(focused);
+            if (!focused) {
+                area.finish(valid_);
+                return;
+            }
+            core_.reset_state();
+            auto initial = area.options_.format(area.value_, true);
+            initializing_ = true;
+            apply_edit([&](std::u32string& s) { s.assign_range(initial); return true; });
+            initializing_ = false;
+            valid_ = true;
+            action_select_all();
+        }
+        void on_changed() override {
+            if (initializing_ || field().mode_ != interaction::text) return;
+            auto value = field().options_.parse(get_text());
+            valid_ = value.has_value();
+            if (value) field().stage(*value);
+            else set_input_invalid();
+        }
+        void action_enter() override {
+            if (valid_) field().finish(true);
+            else set_input_invalid();
+        }
+        events::dispatch_result on_esc() override { return field().on_esc(); }
+        bool initializing_{}, valid_{true};
+    };
+    enum class interaction { idle, pressed, drag, step, text };
+    interaction mode_{};
+    numeric_options<T> options_{};
+    T value_{}, pending_{};
+    double steps_{};
+    float last_x_{}, repeat_ticks_{};
+    int direction_{};
+    editor* edit_{};
+    direct_label* label_{};
+    arrow *less_{}, *more_{};
+    react_flow::node_holder_pinned<react_flow::provider_cached<T>> output_;
 
-		this->create(1, [this](numeric_text_edit& edit){
-			text_edit_ = &edit;
-			edit.set_view_type(text_edit_view_type::align_y);
-			edit.set_sizing(layout::sizing::assigned);
-			util::sync_set_elem_style(edit, style::family_variant::base_only);
-		});
-
-		this->set_value(get_current_value());
-		this->set_text_display_(get_current_value());
-		this->update_arrow_(get_current_value());
-
-	}
-
+    void refresh() {
+        auto s = options_.format(pending_) + options_.unit.suffix;
+        label_->set_tokenized_text({std::string_view{s}, typesetting::tokenize_tag::raw});
+        if (options_.buttons) {
+            const auto choices = options_.choices;
+            less_->set_disabled(!options_.wrap && pending_ <= (choices.empty() ? options_.minimum : choices.front()));
+            more_->set_disabled(!options_.wrap && pending_ >= (choices.empty() ? options_.maximum : choices.back()));
+        }
+    }
+    void stage(T next) {
+        if (pending_ == next) return;
+        pending_ = next;
+        refresh();
+        if (options_.live) {
+            output_->update_value(next);
+            if (preview) preview(next);
+        }
+    }
+    void finish(bool commit) {
+        const auto old = std::exchange(mode_, interaction::idle);
+        if (old == interaction::idle) return;
+        if (old == interaction::step) util::update_erase(*this, update_channel::value_approach);
+        if (old == interaction::text) {
+            if (edit_->is_focused_key()) edit_->text_edit::on_last_clicked_changed(false);
+            switch_to(0);
+        } else set_focused_key(false);
+        if (pending_ == value_) return;
+        if (commit) {
+            value_ = pending_;
+            if (!options_.live) output_->update_value(value_);
+            on_changed(value_);
+        } else {
+            pending_ = value_;
+            refresh();
+            if (options_.live) {
+                output_->update_value(value_);
+                if (cancelled) cancelled(value_);
+            }
+        }
+    }
+    void begin_step(int direction) {
+        mode_ = interaction::step;
+        set_focused_key(true);
+        direction_ = direction;
+        repeat_ticks_ = 24;
+        util::update_insert(*this, update_channel::value_approach);
+        stage(options_.offset(value_, direction));
+    }
 public:
-
-#pragma region FilpperOverrides
-	void on_pointer_drag(events::event_context& ctx, const events::pointer_drag_event& event) override{
-		if(!ctx.is_target_or_bubble_phase()) return;
-		auto raw_mov = event.local_delta().x;
-
-		// 拖拽初始触发
-		if(raw_mov && drag_state_ == drag_state::none){
-			drag_state_ = drag_state::standard;
-			drag_temp_value_ = get_current_value();
-			drag_temp_move_value_.base = 0; // 重置基准偏移
-			drag_temp_move_value_.temp = 0;
-		}
-
-		if(drag_state_ != drag_state::none){
-			static constexpr float precise_scl = 0.1f;
-			bool want_precise = event.key.match(input_handle::act::ignore, input_handle::mode::shift);
-
-			if(want_precise && drag_state_ != drag_state::precise){
-				// Standard -> Precise
-				drag_state_ = drag_state::precise;
-				// 为了让切换瞬间导出的结果不变，调整 base，抵消比例变化带来的落差
-				drag_temp_move_value_.base = drag_temp_move_value_.temp - raw_mov * precise_scl;
-			}
-			else if(!want_precise && drag_state_ != drag_state::standard){
-				// Precise -> Standard
-				drag_state_ = drag_state::standard;
-				drag_temp_move_value_.base = drag_temp_move_value_.temp - raw_mov;
-			}
-
-			// 计算最新的 temp
-			float mov = raw_mov;
-			if(drag_state_ == drag_state::precise){
-				mov *= precise_scl;
-			}
-
-			drag_temp_move_value_.temp = drag_temp_move_value_.base + mov;
-			this->set_text_display_(get_drag_temp_val_());
-		}
-
-		ctx.consume(*this);
-	}
-
-	void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override{
-		elem::on_pointer_button(ctx, event);
-		if(!ctx.is_target_or_bubble_phase()) return;
-		if(event.key.on_release()){
-			if(drag_state_ != drag_state::none){
-				this->set_value(get_drag_temp_val_());
-				drag_state_ = drag_state::none;
-				ctx.consume(*this);
-			}else{
-				switch_to(1);
-				auto& edit = at<text_edit>(1);
-				edit.apply_edit([this](std::u32string& s){
-					cpd::process_arithmetic_to_string(get_current_value(), [&](std::string_view sv){
-						s.assign_range(sv);
-					});
-					return true;
-				});
-				edit.action_select_all();
-				ctx.consume(edit);
-			}
-			return;
-		}
-		ctx.consume(*this);
-	}
-
-	events::dispatch_result on_esc() override{
-		if(get_current_active_index() == 1){
-			switch_to(0);
-			return events::dispatch_result::handled;
-		}
-		return events::dispatch_result::unhandled;
-	}
-#pragma endregion
-	style::cursor_style get_cursor_type(math::vec2 cursor_pos_at_content_local) const noexcept override{
-		style::cursor_style rst{style::cursor_type::textarea};
-
-		value_type val;
-		if(drag_state_ != drag_state::none){
-			val = get_drag_temp_val_();
-		}else{
-			val = get_current_value();
-		}
-		if(val > this->valid_rng.from)rst.push_dcor(style::cursor_decoration_type::to_left);
-		if(val < this->valid_rng.to)rst.push_dcor(style::cursor_decoration_type::to_right);
-		return rst;
-	}
+    std::function<void(T)> preview, changed, cancelled;
+    virtual void on_changed(T v) { if (changed) changed(v); }
+    auto& get_provider() noexcept { return output_.node; }
+    bool editing() const noexcept { return mode_ != interaction::idle; }
+    void cancel_edit() { finish(false); }
+    T get_current_value() const noexcept { return value_; }
+    void step_by(int count) { if (!is_disabled()) set_value(options_.offset(value_, count)); }
+    void set_value_no_propagate(T v) {
+        if (editing()) return;
+        v = options_.normalize(v);
+        if (v == value_) return;
+        pending_ = value_ = v;
+        output_->update_value_quiet(v);
+        refresh();
+    }
+    void set_value(T v) {
+        if (editing()) return;
+        const auto before = value_;
+        set_value_no_propagate(v);
+        if (value_ == before) return;
+        output_->update_value(value_);
+        on_changed(value_);
+    }
+    void configure(numeric_options<T> options) {
+        options.validate();
+        cancel_edit();
+        options_ = std::move(options);
+        less_->set_collapsed(!options_.buttons);
+        more_->set_collapsed(!options_.buttons);
+        pending_ = value_ = options_.normalize(value_);
+        output_->update_value_quiet(value_);
+        refresh();
+    }
+    void set_limits(T lo, T hi, T step) {
+        auto opts = options_;
+        opts.minimum = lo;
+        opts.maximum = hi;
+        opts.step = step;
+        configure(std::move(opts));
+    }
+    void set_fit_type(label_fit_type type) {
+        label_->set_fit_type(type);
+    }
+    void set_font_size(float px) {
+        if (px <= 0.f) return;
+        label_->set_fit_type(label_fit_type::fit);
+        label_->set_font_size(px);
+        edit_->set_font_size(px);
+    }
+    numeric_input_area(scene& s, elem* parent) : flipper<2>(s, parent) {
+        interactivity = interactivity_flag::enabled;
+        extend_focus_until_mouse_drop = true;
+        set_relayout_boundary(true);
+        auto& display = emplace<sequence>(0);
+        display.set_layout_spec(layout::layout_specifier::fixed(layout::direction::horizontal));
+        display.set_style();
+        auto add_button = [&](int dir) {
+            auto handle = display.create_back([](arrow& a) {
+                a.config.margin = 2;
+                util::sync_set_elem_style(a, style::family_variant::base_only);
+            }, *this, dir);
+            handle.cell().set_size(layout::aspect(.65f));
+            return &handle.elem();
+        };
+        less_ = add_button(-1);
+        display.create_back([this](direct_label& label) {
+            label_ = &label;
+            label.text_entire_align = align::pos::center;
+            label.set_style();
+            label.set_fit_type(label_fit_type::scl);
+        }).cell().fill();
+        more_ = add_button(1);
+        edit_ = &emplace<editor>(1);
+        edit_->set_view_type(text_edit_view_type::align_y);
+        edit_->set_on_changed_interval(0);
+        util::sync_set_elem_style(*edit_, style::family_variant::base_only);
+        configure({});
+    }
+    bool update(float ticks) override {
+        if (mode_ == interaction::step && (repeat_ticks_ -= ticks) <= 0) {
+            repeat_ticks_ = 4;
+            stage(options_.offset(pending_, direction_));
+        }
+        return elem::update(ticks);
+    }
+    void on_pointer_drag(events::event_context& ctx, const events::pointer_drag_event& event) override {
+        if (!ctx.is_target_or_bubble_phase() || event.key.as_mouse() != input_handle::mouse::LMB) return;
+        if (mode_ != interaction::pressed && mode_ != interaction::drag) return;
+        ctx.consume(*this);
+        const float x = event.local_delta().x;
+        if (mode_ == interaction::pressed && std::abs(x) < 3.f) return;
+        mode_ = interaction::drag;
+        const bool precise = input_handle::matched(event.key.mode_bits, input_handle::mode::shift);
+        steps_ += (x - last_x_) * (precise ? .1 : 1.) / options_.pixels_per_step;
+        last_x_ = x;
+        stage(options_.offset(value_, steps_, input_handle::matched(event.key.mode_bits, input_handle::mode::ctrl)));
+    }
+    void on_pointer_button(events::event_context& ctx, const events::pointer_button_event& event) override {
+        elem::on_pointer_button(ctx, event);
+        if (!ctx.is_target_or_bubble_phase() || event.key.as_mouse() != input_handle::mouse::LMB ||
+            is_disabled() || mode_ == interaction::text) return;
+        if (event.key.action == input_handle::act::press) {
+            if (mode_ != interaction::step) {
+                mode_ = interaction::pressed;
+                set_focused_key(true);
+                last_x_ = 0;
+                steps_ = 0;
+            }
+        } else if (event.key.on_release()) {
+            if (mode_ == interaction::pressed && options_.text_input && event.within_elem(ctx, *this)) {
+                mode_ = interaction::text;
+                set_focused_key(false);
+                switch_to(1);
+                ctx.consume(*edit_);
+                return;
+            }
+            finish(true);
+        }
+        ctx.consume(*this);
+    }
+    void on_last_clicked_changed(bool focused) override {
+        if (mode_ == interaction::text) return;
+        if (!focused) cancel_edit();
+    }
+    void on_key(events::event_context& ctx, const events::key_event&) override {
+        if (ctx.is_target_or_bubble_phase() && editing()) ctx.consume(*this);
+    }
+    events::dispatch_result on_esc() override {
+        if (!editing()) return events::dispatch_result::unhandled;
+        cancel_edit();
+        return events::dispatch_result::handled;
+    }
+    bool set_disabled(bool disabled) override {
+        if (disabled) cancel_edit();
+        return elem::set_disabled(disabled);
+    }
+    void on_display_state_changed(bool shown, bool notified) override {
+        if (!shown) cancel_edit();
+        elem::on_display_state_changed(shown, notified);
+    }
+    style::cursor_style get_cursor_type(math::vec2) const noexcept override {
+        style::cursor_style result{style::cursor_type::textarea};
+        if (options_.wrap || pending_ > options_.minimum) result.push_dcor(style::cursor_decoration_type::to_left);
+        if (options_.wrap || pending_ < options_.maximum) result.push_dcor(style::cursor_decoration_type::to_right);
+        return result;
+    }
 };
 }

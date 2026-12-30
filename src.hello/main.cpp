@@ -28,7 +28,6 @@ private:
 		auto& column = static_cast<gui::column&>(root.insert(0, std::move(content)));
 
 		column_ = &column;
-		column.set_sizing(gui::layout::sizing::assigned);
 		column.set_style();
 		column.set_self_border(gui::border_t{}.set(24));
 		column.template_cell.set_size(56);

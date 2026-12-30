@@ -279,7 +279,7 @@ struct current_position_bar : flipper<2>{
 	[[nodiscard]] current_position_bar(scene& scene, elem* parent, file_selector& s)
 		: flipper(scene, parent), selector(&s){
 		interactivity = interactivity_flag::enabled;
-		set_sizing(layout::sizing::assigned);
+		set_relayout_boundary(true);
 	}
 
 	void set_default_appearance() override{
@@ -482,7 +482,6 @@ file_selector::file_entry::file_entry(scene& scene, elem* parent, file_selector&
 
 	set_head_size(layout::aspect());
 	set_pad(16);
-	set_sizing(layout::sizing::assigned);
 }
 
 void file_selector::file_entry::set_default_appearance(){
@@ -523,14 +522,12 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 	interactivity = interactivity_flag::children_only;
 
 	this->create_head([this](head_body_no_invariant& s){
-		s.set_sizing(layout::sizing::assigned);
 		s.set_style();
 
 		s.create_head([this](sequence& seq){
 			menu = &seq;
 			set_style_edge_only(seq);
 			seq.set_layout_spec(layout::directional_layout_specifier::fixed(layout::direction::horizontal));
-			seq.set_sizing(layout::sizing::assigned);
 			seq.template_cell.set_size(layout::aspect());
 			seq.template_cell.set_pad({2, 2});
 
@@ -579,7 +576,6 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 			}
 
 			seq.create_back([this](current_position_bar& bar){
-				bar.set_sizing(layout::sizing::assigned);
 				bar.create(0, [this](overflow_sequence& ovf_seq){
 					directory_trace_ = &ovf_seq;
 					util::sync_set_elem_style(ovf_seq, style::family_variant::general_static);
@@ -598,7 +594,6 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 				bar.create(1, [this](path_edit& edit){
 					edit_current_directory_ = &edit;
 					edit.set_view_type(text_edit_view_type::align_y);
-					edit.set_sizing(layout::sizing::assigned);
 					edit.set_style();
 				});
 			}, *this).cell().fill().set_pad({16});
@@ -628,13 +623,10 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 					set_style_side_bar(edit);
 				}, *this).cell().fill();
 			}
-
-			seq.set_sizing(layout::sizing::assigned);
 		});
 	});
 
 	this->create_body([&](split_pane& b){
-		b.set_sizing(layout::sizing::assigned);
 		b.set_style();
 		b.set_split_pos(.3f);
 
@@ -645,7 +637,6 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 			this->quick_access_entries_ = &seq;
 
 			seq.set_style();
-			seq.set_sizing(layout::sizing::prefer);
 			seq.template_cell.set_size(60);
 			seq.template_cell.set_pad({3, 3});
 
@@ -698,7 +689,6 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 			set_style_edge_only(p);
 			p.set_layout_spec(layout::layout_specifier::fixed(layout::direction::vertical));
 			sequence& entries_seq = p.get_elem();
-			entries_seq.set_sizing(layout::sizing::prefer);
 			entries_seq.set_style();
 			entries_seq.template_cell.set_size(60);
 			entries_seq.template_cell.set_pad({3, 3});
@@ -711,7 +701,6 @@ file_selector::file_selector(scene& scene, elem* parent, file_selector_mode mode
 	});
 
 	set_head_size(layout::fixed(160));
-	set_sizing(layout::sizing::prefer);
 	set_pad(8);
 
 	visit_directory(std::filesystem::current_path());

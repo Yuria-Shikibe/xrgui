@@ -451,7 +451,6 @@ struct inline_renderer {
 direct_label& setup_label_base(direct_label& label, const markdown_config& config) {
 	label.set_style();
 	label.set_fit(false);
-	label.set_sizing(layout::sizing::intrinsic);
 	label.text_entire_align = align::pos::top_left;
 
 	typesetting::layout_config typeset = {};
@@ -687,7 +686,6 @@ void build_list(sequence& parent, const md::list& node, const markdown_config& c
 
 	auto grid_hdl = parent.create_back([&](grid& g) {
 		g.set_style();
-		g.set_sizing(layout::sizing::intrinsic);
 	}, math::vector2<grid_dim_spec>{
 		grid_dim_spec{std::move(col_spec)},
 		grid_dim_spec{std::move(row_spec)}
@@ -761,7 +759,6 @@ void build_table(sequence& parent, const md::table& node, const markdown_config&
 
 	auto table_hdl = parent.create_back([&](scroll_adaptor<md_table>& s) {
 		s.set_layout_spec(layout::direction::horizontal);
-		s.set_sizing(layout::sizing::intrinsic);
 		s.set_overlay_bar(true);
 		s.set_style();
 
@@ -771,7 +768,6 @@ void build_table(sequence& parent, const md::table& node, const markdown_config&
 		   repeat_track{num_cols, {layout::content(), {config.table_pad, config.table_pad}}},
 		   repeat_track{num_rows, {layout::content(), {config.table_pad, config.table_pad}}}
 	   });
-		tbl.set_sizing(layout::sizing::intrinsic);
 		tbl.config_ = config;
 	}, layout::layout_specifier::fixed(layout::direction::horizontal));
 
@@ -963,7 +959,7 @@ export inline elem_ptr build_markdown(
 		seq.template_cell.fit_content();
 		seq.template_cell.set_pad({config.block_pad, config.block_pad});
 		append_markdown(seq, text, config, depth);
-		seq.notify_isolated_layout_changed();
+		seq.invalidate_layout_self();
 	}};
 
 	return root;

@@ -342,37 +342,81 @@ constexpr directional_layout_specifier transpose_layout(directional_layout_speci
 	};
 }
 
-/**
- * @brief How a container reports or constrains its own size from child layout.
- */
-export enum class sizing{
-	/**
-	 * @brief Resolve the container from children when possible.
-	 */
-	intrinsic,
-
-	/**
-	 * @brief Keep the container bounded by its current/restricted size.
-	 */
-	assigned,
-
-	/**
-	 * @brief Like `intrinsic`, but never smaller than the element's preferred extent.
-	 */
-	prefer,
-};
-
 export {
-enum class size_source : std::uint8_t { fixed, content, relative, aspect };
+enum class size_source : std::uint8_t { fixed, content, relative, aspect, fill };
 enum class justify : std::uint8_t { start, center, end, space_between, space_around, space_evenly };
 enum class item_align : std::uint8_t { stretch, start, center, end };
 enum class fit_mode : std::uint8_t { none, contain, cover, scale_down };
+
+constexpr float scale_bound(float v, float s) noexcept {
+	return std::isfinite(v) ? v * s : v;
+}
+
+constexpr math::vec2 scale_bound(math::vec2 v, math::vec2 s) noexcept {
+	return {scale_bound(v.x, s.x), scale_bound(v.y, s.y)};
+}
+
+struct axis_constraint {
+	float min{};
+	float max{pending_size};
+
+	constexpr bool tight() const noexcept { return std::isfinite(min) && min == max; }
+	constexpr bool bounded() const noexcept { return std::isfinite(max); }
+	constexpr bool unbounded() const noexcept { return !std::isfinite(max); }
+	constexpr bool has_min() const noexcept { return min > 0.f; }
+	constexpr float clamp(float n) const noexcept { return std::clamp(n, min, max); }
+
+	constexpr axis_constraint enforce(axis_constraint outer) const noexcept {
+		const float lo = outer.clamp(min);
+		const float hi = outer.clamp(std::max(min, max));
+		return {lo, std::max(lo, hi)};
+	}
+
+	constexpr axis_constraint loosen() const noexcept {
+		return {0.f, max};
+	}
+
+	constexpr axis_constraint tighten(float n) const noexcept {
+		if(!std::isfinite(n)) return *this;
+		const float v = clamp(n);
+		return {v, v};
+	}
+
+	constexpr axis_constraint deflate(float inset) const noexcept {
+		const float lo = min > inset ? min - inset : 0.f;
+		const float hi = std::isfinite(max) ? (max > inset ? max - inset : 0.f) : pending_size;
+		return {lo, std::max(lo, hi)};
+	}
+
+	constexpr axis_constraint scaled(float scale) const noexcept {
+		return {scale_bound(min, scale), scale_bound(max, scale)};
+	}
+
+	constexpr bool operator==(const axis_constraint&) const noexcept = default;
+};
+
+constexpr axis_constraint range(float lo, float hi) noexcept {
+	lo = std::max(0.f, lo);
+	return {lo, std::max(lo, hi)};
+}
+constexpr axis_constraint exact(float n) noexcept {
+	n = std::max(0.f, n);
+	return {n, n};
+}
+constexpr axis_constraint at_most(float n) noexcept {
+	return {0.f, std::max(0.f, n)};
+}
+constexpr axis_constraint at_least(float n) noexcept {
+	return {std::max(0.f, n), pending_size};
+}
+constexpr axis_constraint unbounded() noexcept { return {}; }
 
 struct axis_size {
 	size_source source{size_source::fixed};
 	float value{};
 	float growth{};
 	float contraction{};
+	axis_constraint limits{};
 
 	constexpr axis_size grow(float weight = 1) const noexcept {
 		auto s = *this;
@@ -384,17 +428,59 @@ struct axis_size {
 		s.contraction = std::max(0.f, weight);
 		return s;
 	}
+	constexpr axis_size min(float lo) const noexcept {
+		auto s = *this;
+		s.limits.min = std::max(0.f, lo);
+		s.limits.max = std::max(s.limits.min, s.limits.max);
+		return s;
+	}
+	constexpr axis_size max(float hi) const noexcept {
+		auto s = *this;
+		s.limits.max = std::max(0.f, hi);
+		s.limits.min = std::min(s.limits.min, s.limits.max);
+		return s;
+	}
+	constexpr axis_size clamp(float lo, float hi) const noexcept {
+		auto s = *this;
+		s.limits = range(lo, hi);
+		return s;
+	}
+	constexpr axis_size with_limits(axis_constraint c) const noexcept {
+		auto s = *this;
+		s.limits = c;
+		return s;
+	}
 	constexpr bool pending() const noexcept { return source == size_source::content; }
+	constexpr bool is_fill() const noexcept { return source == size_source::fill; }
 	constexpr bool operator==(const axis_size&) const noexcept = default;
 
-	float resolve(float scale, float natural, float available, float other) const noexcept {
+	constexpr axis_constraint scaled_limits(float scale) const noexcept {
+		return limits.scaled(scale);
+	}
+
+	// Basis for multi-item flex/track allocation (fill starts at 0 and grows by weight).
+	float resolve_basis(float scale, float natural, float available, float other) const noexcept {
 		switch(source){
 		case size_source::fixed: return value * scale;
 		case size_source::content: return natural;
 		case size_source::relative: return std::isfinite(available) ? available * value : natural;
 		case size_source::aspect: return std::isfinite(other) ? other * value : natural;
+		case size_source::fill: return 0.f;
 		}
 		std::unreachable();
+	}
+
+	// Standalone resolution (stack, overlay, cross-axis) where fill takes available space.
+	float resolve(float scale, float natural, float available, float other) const noexcept {
+		float base{};
+		switch(source){
+		case size_source::fixed: base = value * scale; break;
+		case size_source::content: base = natural; break;
+		case size_source::relative: base = std::isfinite(available) ? available * value : natural; break;
+		case size_source::aspect: base = std::isfinite(other) ? other * value : natural; break;
+		case size_source::fill: base = std::isfinite(available) ? available : natural; break;
+		}
+		return scaled_limits(scale).clamp(base);
 	}
 };
 
@@ -402,7 +488,7 @@ constexpr axis_size fixed(float n) noexcept { return {size_source::fixed, n}; }
 constexpr axis_size content() noexcept { return {size_source::content}; }
 constexpr axis_size relative(float n) noexcept { return {size_source::relative, n}; }
 constexpr axis_size aspect(float n = 1) noexcept { return {size_source::aspect, n}; }
-constexpr axis_size fill(float weight = 1) noexcept { return fixed(0).grow(weight); }
+constexpr axis_size fill(float weight = 1) noexcept { return {size_source::fill, 0.f, std::max(0.f, weight)}; }
 
 struct extent_spec {
 	axis_size width{fill()};
@@ -413,48 +499,53 @@ struct extent_spec {
 			throw illegal_layout{"Both dimensions depend on each other"};
 		auto w = width.resolve(scale.x, natural.x, available.x, pending_size);
 		auto h = height.resolve(scale.y, natural.y, available.y, w);
-		if(width.source == size_source::aspect) w = h * width.value;
+		if(width.source == size_source::aspect) w = width.resolve(scale.x, natural.x, available.x, h);
 		return {w, h};
 	}
 };
 
-struct axis_constraint {
-	float min{}, max{pending_size};
-	constexpr bool tight() const noexcept { return min == max; }
-	constexpr float clamp(float n) const noexcept { return std::clamp(n, min, max); }
-	constexpr bool operator==(const axis_constraint&) const noexcept = default;
-};
-constexpr axis_constraint range(float lo, float hi) noexcept { return {lo, std::max(lo, hi)}; }
-constexpr axis_constraint exact(float n) noexcept { return {n, n}; }
-constexpr axis_constraint at_most(float n) noexcept { return {0, n}; }
-constexpr axis_constraint at_least(float n) noexcept { return {n, pending_size}; }
-constexpr axis_constraint unbounded() noexcept { return {}; }
-
 struct constraints {
-	axis_constraint x{}, y{};
+	axis_constraint x{};
+	axis_constraint y{};
 	constexpr constraints() noexcept = default;
 	constexpr constraints(axis_constraint w, axis_constraint h) noexcept : x(w), y(h) {}
 	constexpr constraints(float w, float h) noexcept { set_width(w); set_height(h); }
 	constexpr constraints(math::vec2 v) noexcept : constraints(v.x, v.y) {}
 
 	constexpr bool operator==(const constraints&) const noexcept = default;
+	constexpr bool width_tight() const noexcept { return x.tight(); }
+	constexpr bool height_tight() const noexcept { return y.tight(); }
+	constexpr bool width_bounded() const noexcept { return x.bounded(); }
+	constexpr bool height_bounded() const noexcept { return y.bounded(); }
 	constexpr bool width_pending() const noexcept { return !x.tight(); }
 	constexpr bool height_pending() const noexcept { return !y.tight(); }
 	constexpr bool tight() const noexcept { return x.tight() && y.tight(); }
 	constexpr math::bool2 get_pending() const noexcept { return {!x.tight(), !y.tight()}; }
-	constexpr math::vec2 potential_extent() const noexcept { return {x.max,y.max}; }
+	constexpr math::vec2 min_extent() const noexcept { return {x.min, y.min}; }
+	constexpr math::vec2 max_extent() const noexcept { return {x.max, y.max}; }
+	constexpr math::vec2 potential_extent() const noexcept { return {x.max, y.max}; }
 	constexpr float potential_width() const noexcept { return x.max; }
 	constexpr float potential_height() const noexcept { return y.max; }
 	constexpr math::vec2 clamp(math::vec2 n) const noexcept { return {x.clamp(n.x), y.clamp(n.y)}; }
+	constexpr constraints enforce(constraints outer) const noexcept { return {x.enforce(outer.x), y.enforce(outer.y)}; }
+	constexpr constraints loosen() const noexcept { return {x.loosen(), y.loosen()}; }
+	constexpr constraints deflate(math::vec2 inset) const noexcept { return {x.deflate(inset.x), y.deflate(inset.y)}; }
 	constexpr void set_width(float n) noexcept { x = math::isinf(n) ? unbounded() : exact(n); }
 	constexpr void set_height(float n) noexcept { y = math::isinf(n) ? unbounded() : exact(n); }
+	constexpr void set_width(axis_constraint c) noexcept { x = c; }
+	constexpr void set_height(axis_constraint c) noexcept { y = c; }
 	constexpr void set_width_pending() noexcept { x = {}; }
 	constexpr void set_height_pending() noexcept { y = {}; }
 	constexpr void set_cross(direction p, float n) noexcept {
 		if(p == direction::vertical) set_width(n);
 		if(p == direction::horizontal) set_height(n);
 	}
+	constexpr void set_cross(direction p, axis_constraint c) noexcept {
+		if(p == direction::vertical) x = c;
+		if(p == direction::horizontal) y = c;
+	}
 	constexpr void set_main(direction p, float n) noexcept { set_cross(transpose_layout(p), n); }
+	constexpr void set_main(direction p, axis_constraint c) noexcept { set_cross(transpose_layout(p), c); }
 	constexpr void apply(math::vec2 n) noexcept {
 		if(width_pending()) set_width(x.clamp(n.x));
 		if(height_pending()) set_height(y.clamp(n.y));
@@ -577,8 +668,7 @@ export{
 namespace mo_yanxi::gui{
 
 export
-[[nodiscard]] inline layout::constraints clip_border_from(layout::constraints extent, math::vec2 border) noexcept {
-	return {{std::fdim(extent.x.min,border.x),std::fdim(extent.x.max,border.x)},
-	        {std::fdim(extent.y.min,border.y),std::fdim(extent.y.max,border.y)}};
+[[nodiscard]] constexpr inline layout::constraints clip_border_from(layout::constraints extent, math::vec2 border) noexcept {
+	return extent.deflate(border);
 }
 }

@@ -32,7 +32,7 @@ private:
 public:
 	[[nodiscard]] overflow_sequence(scene& scene, elem* parent)
 		: sequence(scene, parent){
-		set_sizing(layout::sizing::assigned);
+		set_relayout_boundary(true);
 	}
 protected:
 
@@ -74,7 +74,7 @@ public:
 
 	void set_split_index(std::size_t index) {
 		if (util::try_modify(split_index_, index)) {
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
@@ -88,7 +88,7 @@ public:
 			overflow_cell_.element = overflow_elem_.get();
 			overflow_cell_.cell = template_cell;
 		}
-		notify_isolated_layout_changed();
+		invalidate_layout_content();
 	}
 
 	template <invocable_elem_init_func Fn, typename... Args>
@@ -102,11 +102,11 @@ public:
 	void modify_overflow_elem_cell(Fn&& fn){
 		if constexpr (std::predicate<Fn&&, layout::linear_cell&>){
 			if(std::invoke(std::forward<Fn>(fn), overflow_cell_.cell)){
-				notify_isolated_layout_changed();
+				invalidate_layout_content();
 			}
 		}else{
 			std::invoke(std::forward<Fn>(fn), overflow_cell_.cell);
-			notify_isolated_layout_changed();
+			invalidate_layout_content();
 		}
 	}
 
@@ -192,7 +192,6 @@ public:
 	void clear() noexcept override {
 		sequence::clear();
 		exposed_children_.clear();
-		notify_isolated_layout_changed();
 	}
 
 	element_collect_buffer collect_children() const override{

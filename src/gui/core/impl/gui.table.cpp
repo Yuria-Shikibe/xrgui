@@ -2,7 +2,7 @@ module mo_yanxi.gui.elem.table;
 import std;
 
 namespace mo_yanxi::gui {
-math::vec2 table::compute(math::vec2 available, bool arrange){
+math::vec2 table::compute(layout::constraints limits, bool arrange){
 	layout::track_layout grid;
 	grid.infer = true;
 	grid.gap = gap_;
@@ -23,7 +23,7 @@ math::vec2 table::compute(math::vec2 available, bool arrange){
 			const auto y = horizontal ? line : column;
 			include(grid.columns,x,c.pad.left,c.pad.right);
 			include(grid.rows,y,c.pad.top,c.pad.bottom);
-			grid.children.push_back({slot.element,&c,{x},{y},&c});
+			grid.children.push_back({slot.element,&c,&slot.allocated_region,{x},{y},&c});
 			++column;
 		}
 		if(c.end_line && column){ column = 0; ++line; }
@@ -32,6 +32,6 @@ math::vec2 table::compute(math::vec2 available, bool arrange){
 		auto& span = horizontal ? child.x : child.y;
 		span.count = across.size()-span.first;
 	}
-	return grid.run(*this,available,arrange,is_pos_smooth(),entire_align_,horizontal);
+	return grid.run(*this,limits,arrange,is_pos_smooth(),entire_align_,horizontal);
 }
 }

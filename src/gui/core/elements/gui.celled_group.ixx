@@ -40,6 +40,7 @@ struct cell_adaptor{
 	using cell_type = T;
 	elem* element{};
 	T cell{};
+	rect allocated_region{};
 
 	[[nodiscard]] constexpr cell_adaptor() noexcept = default;
 
@@ -49,7 +50,15 @@ struct cell_adaptor{
 	}
 
 	void apply(elem& group) const requires(std::derived_from<T, layout::basic_cell>){
-		cell.apply_to(group, *element);
+		cell.apply_to(group, *element, allocated_region);
+	}
+
+	bool update_relative_src(math::vec2 parent_content_src) const requires(std::derived_from<T, layout::basic_cell>){
+		return cell.update_relative_src(*element, allocated_region, parent_content_src);
+	}
+
+	bool update_relative_src(math::vec2 parent_content_src, float lerp_alpha) const requires(std::derived_from<T, layout::basic_cell>){
+		return cell.update_relative_src(*element, allocated_region, parent_content_src, lerp_alpha);
 	}
 
 	const T* operator->() const noexcept{
@@ -184,7 +193,7 @@ public:
 	void set_has_smooth_pos_animation(const bool has_smooth_pos_animation){
 		if(util::try_modify(has_smooth_pos_animation_, has_smooth_pos_animation)){
 			if(!has_smooth_pos_animation){
-				notify_isolated_layout_changed();
+				invalidate_layout_self();
 				update_children_src_instantly();
 				this->post_task([](elem& e){util::update_erase(e, update_channel::position);});
 			}else{
@@ -199,7 +208,7 @@ protected:
 
 		bool any_changed = false;
 		for (auto && cell : cells_){
-			any_changed = cell.cell.update_relative_src(*cell.element, content_src_pos_abs(), speed) || any_changed;
+			any_changed = cell.update_relative_src(content_src_pos_abs(), speed) || any_changed;
 		}
 
 		if(any_changed){
@@ -213,7 +222,7 @@ protected:
 		bool any_changed = false;
 
 		for (auto && cell : cells_){
-			any_changed = cell.cell.update_relative_src(*cell.element, content_src_pos_abs()) || any_changed;
+			any_changed = cell.update_relative_src(content_src_pos_abs()) || any_changed;
 		}
 
 		return any_changed;
@@ -230,14 +239,10 @@ protected:
 		basic_group::layout_elem();
 	}
 
-	bool resize_impl(const math::vec2 size) override{
-		if(basic_group::resize_impl(size)){
-			if(has_smooth_pos_animation_){
-				this->sync_run([](elem& e){util::update_insert(e, update_channel::position);});
-			}
-			return true;
+	void on_resized() override{
+		if(has_smooth_pos_animation_){
+			this->sync_run([](elem& e){util::update_insert(e, update_channel::position);});
 		}
-		return false;
 	}
 };
 
